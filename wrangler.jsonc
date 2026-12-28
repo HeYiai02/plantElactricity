@@ -1,18 +1,5 @@
 {
   "name": "plant-electricity",
   "compatibility_date": "2026-12-28",
-  "assets": {
-    "directory": "."
-  },
-  "observability": {
-    "enabled": true,
-    "logs": {
-      "enabled": true,
-      "head_sampling_rate": 1
-    },
-    "traces": {
-      "enabled": true,
-      "head_sampling_rate": 0.01
-    }
-  }
+  "pages_build_output_dir": "."
 }
