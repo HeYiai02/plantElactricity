@@ -605,6 +605,63 @@
   }
 
   /**
+   * 3D 手持图纸模式专用「当前位置」定位框与标注 (仅当传入 uiState.playerCabId 时渲染，不影响常规 2D 图)
+   */
+  function drawPlayerLocationBadge(g, x, y, w, h) {
+    const locG = el("g", { class: "sld-player-loc" });
+    locG.appendChild(
+      el("rect", {
+        x: x - 3.5,
+        y: y - 3.5,
+        width: w + 7,
+        height: h + 7,
+        rx: 7,
+        fill: "none",
+        stroke: COLORS.ink,
+        "stroke-width": 2.6,
+        "stroke-dasharray": "5 2.5"
+      })
+    );
+    const pillW = 54;
+    const pillH = 15;
+    const px = x + w / 2 - pillW / 2;
+    const py = Math.max(2, y - pillH - 2);
+    locG.appendChild(
+      el("rect", {
+        x: px,
+        y: py,
+        width: pillW,
+        height: pillH,
+        rx: 3,
+        fill: COLORS.ink
+      })
+    );
+    locG.appendChild(
+      el("circle", {
+        cx: px + 7.5,
+        cy: py + pillH / 2,
+        r: 2.8,
+        fill: COLORS.live
+      })
+    );
+    locG.appendChild(
+      el(
+        "text",
+        {
+          x: px + 32,
+          y: py + 10.8,
+          "text-anchor": "middle",
+          "font-size": "9",
+          "font-weight": "700",
+          fill: "#ffffff"
+        },
+        "当前位置"
+      )
+    );
+    g.appendChild(locG);
+  }
+
+  /**
    * 绘制带标准 IEC 电气图标的 2D 开关柜节点 (严格红=带电 / 灰=不带电，无文字挤压冲突)
    */
   function drawCabinetNode(svg, opts) {
@@ -612,7 +669,8 @@
       class:
         "sld-node" +
         (opts.selected ? " is-selected" : "") +
-        (opts.highlighted ? " is-target" : ""),
+        (opts.highlighted ? " is-target" : "") +
+        (opts.isPlayerHere ? " is-player-here" : ""),
       "data-cab-id": opts.id,
       tabindex: "0",
       role: "button",
@@ -699,6 +757,9 @@
           )
         );
       }
+      if (opts.isPlayerHere) {
+        drawPlayerLocationBadge(g, x, y, opts.w, opts.h);
+      }
       svg.appendChild(g);
       return;
     }
@@ -772,6 +833,10 @@
       drawEarthingSwitchIcon(g, stemX, y + opts.h - 16, opts.earth === "closed", false);
     } else if (opts.hasGroundWire) {
       drawEarthingSwitchIcon(g, stemX, y + opts.h - 15, Boolean(opts.groundWire), true);
+    }
+
+    if (opts.isPlayerHere) {
+      drawPlayerLocationBadge(g, x, y, opts.w, opts.h);
     }
 
     svg.appendChild(g);
@@ -991,8 +1056,9 @@
       svg.removeChild(svg.firstChild);
     }
 
-    const sel = uiState.selectedCabId;
-    const target = uiState.targetCabId;
+    const sel = uiState && uiState.selectedCabId;
+    const target = uiState && uiState.targetCabId;
+    const playerCab = (uiState && uiState.playerCabId) || null;
 
     // 三段 10kV 配电分区浅底块
     const zones = [
@@ -1520,7 +1586,8 @@
         hasGroundWire: item.hasGroundWire,
         groundWire: Boolean(c.groundWire),
         selected: sel === item.id,
-        highlighted: target === item.id
+        highlighted: target === item.id,
+        isPlayerHere: playerCab === item.id
       });
     });
 
@@ -1550,7 +1617,8 @@
         energizedOut: item.live,
         footerText: item.sub,
         selected: sel === item.id,
-        highlighted: target === item.id
+        highlighted: target === item.id,
+        isPlayerHere: playerCab === item.id
       });
     });
 
@@ -1589,7 +1657,8 @@
         busInLive: item.busIn,
         energizedOut: item.live,
         selected: sel === item.id,
-        highlighted: target === item.id
+        highlighted: target === item.id,
+        isPlayerHere: playerCab === item.id
       });
     });
 
@@ -1619,7 +1688,8 @@
         busInLive: item.busIn,
         energizedOut: item.live,
         selected: sel === item.id,
-        highlighted: target === item.id
+        highlighted: target === item.id,
+        isPlayerHere: playerCab === item.id
       });
     });
 
@@ -1647,7 +1717,8 @@
         busOutLive: item.busOut,
         energizedOut: item.live,
         selected: sel === item.id,
-        highlighted: target === item.id
+        highlighted: target === item.id,
+        isPlayerHere: playerCab === item.id
       });
     });
   }

@@ -16,6 +16,265 @@
   const DRAG_LOOK_SENSITIVITY = 0.0028;
   const POINTER_LOCK_SPIKE_CLAMP = 65;
   const INTERACT_MAX_DIST = 5.4;
+  const RAYCAST_THROTTLE_MS = 50; // <= 20 Hz 节流射线检测
+
+  // 模块级预分配数学暂存对象，确保 tick() 与动态实例更新零 GC 分配
+  let SCRATCH = null;
+  function getScratch() {
+    if (SCRATCH) return SCRATCH;
+    SCRATCH = {
+      m4: new THREE.Matrix4(),
+      m4b: new THREE.Matrix4(),
+      m4c: new THREE.Matrix4(),
+      v3: new THREE.Vector3(),
+      v3b: new THREE.Vector3(),
+      v3s: new THREE.Vector3(),
+      q: new THREE.Quaternion(),
+      qb: new THREE.Quaternion(),
+      euler: new THREE.Euler(0, 0, 0, "XYZ"),
+      col: new THREE.Color(),
+      zeroM4: new THREE.Matrix4().makeScale(0, 0, 0)
+    };
+    return SCRATCH;
+  }
+
+  function composeBoxMatrix(outM4, px, py, pz, sx, sy, sz, rx, ry, rz) {
+    const sc = getScratch();
+    sc.v3.set(px, py, pz);
+    sc.euler.set(rx || 0, ry || 0, rz || 0, "XYZ");
+    sc.q.setFromEuler(sc.euler);
+    sc.v3s.set(sx, sy, sz);
+    outM4.compose(sc.v3, sc.q, sc.v3s);
+    return outM4;
+  }
+
+  /**
+   * 静态几何 InstancedMesh 合批收集器：支持共享材质与逐实例染色，把全站建筑构件、陈设与 28 面柜静态五金合批为极少 Draw Call
+   */
+  function createInstancedBatcher() {
+    const buckets = {};
+    const order = [];
+    return {
+      add: function (key, geom, mat, worldMatrix, colorHex) {
+        let b = buckets[key];
+        if (!b) {
+          b = { geom: geom, mat: mat, matrices: [], colors: [], useColor: false };
+          buckets[key] = b;
+          order.push(key);
+        }
+        b.matrices.push(worldMatrix.clone());
+        if (colorHex !== undefined && colorHex !== null) {
+          b.useColor = true;
+          b.colors.push(colorHex);
+        } else {
+          b.colors.push(0xffffff);
+        }
+      },
+      flush: function (scene) {
+        const meshes = [];
+        const tmpCol = new THREE.Color();
+        for (let i = 0; i < order.length; i++) {
+          const b = buckets[order[i]];
+          const count = b.matrices.length;
+          if (count === 0) continue;
+          const im = new THREE.InstancedMesh(b.geom, b.mat, count);
+          im.frustumCulled = false;
+          for (let j = 0; j < count; j++) {
+            im.setMatrixAt(j, b.matrices[j]);
+            if (b.useColor) {
+              tmpCol.setHex(b.colors[j]);
+              im.setColorAt(j, tmpCol);
+            }
+          }
+          im.instanceMatrix.needsUpdate = true;
+          if (b.useColor && im.instanceColor) im.instanceColor.needsUpdate = true;
+          scene.add(im);
+          meshes.push(im);
+        }
+        return meshes;
+      }
+    };
+  }
+
+  /**
+   * 动态 InstancedMesh 池构建器 (支持按柜体按需更新单实例矩阵/颜色，保持 100% 3D 动效与极低 Draw Call)
+   */
+  function createDynamicInstanceManager() {
+    const pools = {};
+    const order = [];
+    return {
+      alloc: function (key, geom, mat, useColor) {
+        let p = pools[key];
+        if (!p) {
+          p = {
+            geom: geom,
+            mat: mat,
+            useColor: Boolean(useColor),
+            initMatrices: [],
+            initColors: [],
+            mesh: null
+          };
+          pools[key] = p;
+          order.push(key);
+        }
+        const idx = p.initMatrices.length;
+        p.initMatrices.push(new THREE.Matrix4().makeScale(0, 0, 0));
+        if (p.useColor) p.initColors.push(new THREE.Color(0xffffff));
+        return idx;
+      },
+      flush: function (scene) {
+        for (let i = 0; i < order.length; i++) {
+          const p = pools[order[i]];
+          const count = p.initMatrices.length;
+          if (count === 0) continue;
+          const im = new THREE.InstancedMesh(p.geom, p.mat, count);
+          im.frustumCulled = false;
+          im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          for (let j = 0; j < count; j++) {
+            im.setMatrixAt(j, p.initMatrices[j]);
+            if (p.useColor) {
+              im.setColorAt(j, p.initColors[j]);
+            }
+          }
+          im.instanceMatrix.needsUpdate = true;
+          if (p.useColor && im.instanceColor) im.instanceColor.needsUpdate = true;
+          scene.add(im);
+          p.mesh = im;
+        }
+      },
+      setMatrix: function (key, idx, mat4) {
+        const p = pools[key];
+        if (!p) return;
+        if (p.mesh) {
+          p.mesh.setMatrixAt(idx, mat4);
+          p.mesh.instanceMatrix.needsUpdate = true;
+        } else if (idx < p.initMatrices.length) {
+          p.initMatrices[idx].copy(mat4);
+        }
+      },
+      setColorHex: function (key, idx, hex) {
+        const p = pools[key];
+        if (!p || !p.useColor) return;
+        const sc = getScratch();
+        sc.col.setHex(hex);
+        if (p.mesh) {
+          p.mesh.setColorAt(idx, sc.col);
+          if (p.mesh.instanceColor) p.mesh.instanceColor.needsUpdate = true;
+        } else if (idx < p.initColors.length) {
+          p.initColors[idx].copy(sc.col);
+        }
+      }
+    };
+  }
+
+  /**
+   * 构造合并 UV 浮雕几何体：1 个 Draw Call + 1 张 768x900 贴图同时渲染上部低压门 + 凸起 3D 继电器/电表/CD40/CVD + 下部电缆室门面！
+   * 局部坐标系 Y 直接对应柜体 root 高度 (y=0 地面)，Z=0 对应 frontFaceZ
+   */
+  function buildCabinetFrontReliefGeometry(uW, topH, lowH, midH, layout) {
+    const pos = [];
+    const norm = [];
+    const uv = [];
+    const indices = [];
+
+    const totalH = 900;
+    const upperPxH = 640;
+    const lowerPxH = 256;
+    const upY0 = lowH + midH + 0.005;
+    const upY1 = lowH + midH + topH - 0.005;
+    const upH = upY1 - upY0;
+    const loY0 = 0.005;
+    const loY1 = lowH - 0.005;
+
+    function pushQuad(x0, y0, x1, y1, z, u0, v0, u1, v1) {
+      const base = pos.length / 3;
+      pos.push(x0, y0, z, x1, y0, z, x1, y1, z, x0, y1, z);
+      norm.push(0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1);
+      uv.push(u0, v0, u1, v0, u1, v1, u0, v1);
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+
+    function upperV(y3d) {
+      const frac = clamp((y3d - upY0) / upH, 0, 1);
+      return (totalH - upperPxH + frac * upperPxH) / totalH;
+    }
+
+    // 1. 上部低压门整幅平面 (映射至画布顶部 0..640)
+    pushQuad(-uW / 2, upY0, uW / 2, upY1, 0, 0, (totalH - upperPxH) / totalH, 1, 1);
+
+    // 2. 下部电缆室门整幅平面 (映射至画布底部 644..900，留 4px 隔离带避免采样渗色)
+    pushQuad(-uW / 2, loY0, uW / 2, loY1, 0, 0, 0, 1, lowerPxH / totalH);
+
+    // 3. 上部 3D 物理凸起仪表面 (与 batcher 外壳厚度完全吻合)
+    function addRaisedRect(x3d, y3d, rw, rh, zOff) {
+      const x0 = x3d - rw / 2;
+      const x1 = x3d + rw / 2;
+      const y0 = y3d - rh / 2;
+      const y1 = y3d + rh / 2;
+      const u0 = clamp((x0 + uW / 2) / uW, 0, 1);
+      const u1 = clamp((x1 + uW / 2) / uW, 0, 1);
+      pushQuad(x0, y0, x1, y1, zOff, u0, upperV(y0), u1, upperV(y1));
+    }
+
+    if (layout.relay) {
+      addRaisedRect(layout.relay.x, layout.relay.y, layout.relay.w - 0.004, layout.relay.h - 0.004, layout.relay.d + 0.0012);
+    }
+    if (layout.meter) {
+      addRaisedRect(layout.meter.x, layout.meter.y, layout.meter.w - 0.004, layout.meter.h - 0.004, layout.meter.d + 0.0012);
+    }
+    layout.analogMeters.forEach(function (am) {
+      addRaisedRect(am.x, am.y, am.w - 0.004, am.h - 0.004, am.d + 0.0012);
+    });
+    if (layout.cd40) {
+      addRaisedRect(layout.cd40.x, layout.cd40.y, layout.cd40.w - 0.003, layout.cd40.h - 0.003, layout.cd40.d + 0.0012);
+    }
+    layout.cvdUnits.forEach(function (cu) {
+      addRaisedRect(cu.x, cu.y, cu.w - 0.003, cu.h - 0.003, 0.0118);
+    });
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+    geom.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    geom.setIndex(indices);
+    return geom;
+  }
+
+  /**
+   * 构造中门单 Draw Call 镂空门面几何体 (4 块无缝拼接环绕玻璃观察窗孔)
+   */
+  function buildMidDoorCutoutGeometry(doorW, midH, winY, winH, sideStileW) {
+    const pos = [];
+    const norm = [];
+    const uv = [];
+    const indices = [];
+
+    function pushQuad(x0, y0, x1, y1) {
+      const base = pos.length / 3;
+      const z = 0.0246;
+      pos.push(x0, y0, z, x1, y0, z, x1, y1, z, x0, y1, z);
+      norm.push(0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1);
+      uv.push(
+        x0 / doorW, y0 / midH,
+        x1 / doorW, y0 / midH,
+        x1 / doorW, y1 / midH,
+        x0 / doorW, y1 / midH
+      );
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+
+    pushQuad(0, winY + winH, doorW, midH); // 上半带 + 上饰框
+    pushQuad(0, 0, doorW, winY); // 下半框 + 摇孔丝印
+    pushQuad(0, winY, sideStileW, winY + winH); // 左立柱
+    pushQuad(doorW - sideStileW, winY, doorW, winY + winH); // 右立柱
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+    geom.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    geom.setIndex(indices);
+    return geom;
+  }
 
   function clamp(val, lo, hi) {
     return Math.max(lo, Math.min(hi, val));
@@ -47,7 +306,7 @@
   function createCanvasTexture(canvas, repeatX, repeatY) {
     const tex = new THREE.CanvasTexture(canvas);
     tex.encoding = THREE.sRGBEncoding;
-    tex.anisotropy = 4;
+    tex.anisotropy = 2;
     if (repeatX || repeatY) {
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
@@ -617,715 +876,1813 @@
     ctx.fillText(statusText, w / 2, 224);
   }
 
-  // ==================== 开关柜动态高分辨率面板绘制 (4大实景 10kV PIX 模板) ====================
+  // ==================== Round-8 共享 PBR 材质/几何体缓存与实景 10kV PIX 高清面板绘制 ====================
 
-  function drawPilotLamp(ctx, x, y, r, colorOn, isOn, label) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(x, y, r + 3, 0, Math.PI * 2);
-    ctx.fillStyle = "#334155";
-    ctx.fill();
+  let SHARED_CAB_ASSETS = null;
 
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = isOn ? colorOn : "#475569";
-    ctx.fill();
+  function getSharedCabinetAssets() {
+    if (SHARED_CAB_ASSETS) return SHARED_CAB_ASSETS;
 
-    if (isOn) {
-      ctx.beginPath();
-      ctx.arc(x - r * 0.25, y - r * 0.25, r * 0.35, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(255,255,255,0.65)";
-      ctx.fill();
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0xcfcfd0,
+      roughness: 0.52,
+      metalness: 0.14
+    });
+    const darkInteriorMat = new THREE.MeshStandardMaterial({
+      color: 0x1b2028,
+      roughness: 0.78,
+      metalness: 0.28
+    });
+    const pixOuterMat = new THREE.MeshStandardMaterial({
+      color: 0x525860,
+      roughness: 0.38,
+      metalness: 0.32
+    });
+    const pixInnerMat = new THREE.MeshStandardMaterial({
+      color: 0x8b9095,
+      roughness: 0.4,
+      metalness: 0.28
+    });
+    const relayCaseMat = new THREE.MeshStandardMaterial({
+      color: 0x32373c,
+      roughness: 0.48,
+      metalness: 0.16
+    });
+    const meterCaseMat = new THREE.MeshStandardMaterial({
+      color: 0x282c30,
+      roughness: 0.46,
+      metalness: 0.18
+    });
+    const cd40CaseMat = new THREE.MeshStandardMaterial({
+      color: 0xc5c8ca,
+      roughness: 0.52,
+      metalness: 0.14
+    });
+    const cvdCaseMat = new THREE.MeshStandardMaterial({
+      color: 0x23262a,
+      roughness: 0.44,
+      metalness: 0.2
+    });
+    const epdmRubberMat = new THREE.MeshStandardMaterial({
+      color: 0x1b1e21,
+      roughness: 0.82,
+      metalness: 0.06
+    });
+    const blackPlasticMat = new THREE.MeshStandardMaterial({
+      color: 0x1e2227,
+      roughness: 0.42,
+      metalness: 0.18
+    });
+    const handleMat = new THREE.MeshStandardMaterial({
+      color: 0x32363b,
+      roughness: 0.4,
+      metalness: 0.35
+    });
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xc8cdd2,
+      roughness: 0.22,
+      metalness: 0.86
+    });
+    const darkSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x47505a,
+      roughness: 0.38,
+      metalness: 0.68
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xc9af66,
+      roughness: 0.3,
+      metalness: 0.82
+    });
+    const phenolicMat = new THREE.MeshStandardMaterial({
+      color: 0x9e9a7a,
+      roughness: 0.68,
+      metalness: 0.05
+    });
+    const whiteBarMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    const redPushMat = new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      emissive: 0x280505,
+      roughness: 0.32,
+      metalness: 0.15
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x9ec0de,
+      transparent: true,
+      opacity: 0.22,
+      roughness: 0.08,
+      metalness: 0.45,
+      side: THREE.DoubleSide
+    });
+    const goldKeyMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0x3d1902,
+      roughness: 0.24,
+      metalness: 0.86
+    });
+    const lotoRedMat = new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      roughness: 0.38,
+      metalness: 0.2
+    });
+    const lotoBlueMat = new THREE.MeshStandardMaterial({
+      color: 0x1d4ed8,
+      roughness: 0.38,
+      metalness: 0.2
+    });
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x8b3a2b,
+      roughness: 0.42,
+      metalness: 0.22
+    });
+    const chassisMat = new THREE.MeshStandardMaterial({
+      color: 0x64748b,
+      roughness: 0.44,
+      metalness: 0.66
+    });
+
+    // 共享缓存几何体 (跨全部 28 面柜与房间建筑 InstancedMesh 复用，保障极低 Draw Call 与 60FPS+)
+    const unitBoxGeom = new THREE.BoxGeometry(1, 1, 1);
+    const unitPlaneGeom = new THREE.PlaneGeometry(1, 1);
+    const unitCylZGeom = new THREE.CylinderGeometry(1, 1, 1, 14);
+    unitCylZGeom.rotateX(Math.PI / 2);
+    const unitCylYGeom = new THREE.CylinderGeometry(1, 1, 1, 12);
+    const semSquareGeom = new THREE.PlaneGeometry(0.04, 0.04);
+    const semCircleGeom = new THREE.CircleGeometry(0.0165, 16);
+    const lampDomeGeom = new THREE.SphereGeometry(0.0125, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2);
+    lampDomeGeom.rotateX(Math.PI / 2);
+    const poleGeom = new THREE.CylinderGeometry(0.072, 0.072, 0.44, 12);
+    const midDoorCutoutGeom = buildMidDoorCutoutGeometry(0.886, 0.84, 0.24, 0.26, 0.145);
+
+    const instMatteStdMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.56,
+      metalness: 0.18
+    });
+    const instMetalStdMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.3,
+      metalness: 0.72
+    });
+    const instBasicWhiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const lampInstMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const barInstMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const earthLeverInstMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.38,
+      metalness: 0.52
+    });
+
+    // 模块级共享离屏仪器画布，用于零分配绘入各柜合并前门画布的 3D 凸起子贴图区域
+    const scratchCanvases = {
+      relay: makeCanvas(320, 440),
+      meter: makeCanvas(256, 256),
+      cd40: makeCanvas(160, 160),
+      cvd: makeCanvas(256, 128)
+    };
+
+    // 共享缓存信号灯箱贴图与材质 (全站 28 面柜共 6 个动态 InstancedMesh = 6 Draw Calls)
+    function buildSemTex(kind, mode) {
+      const c = makeCanvas(96, 96);
+      paintSemaphoreCanvas(c, kind, mode);
+      return createCanvasTexture(c);
     }
+    const semTextures = {
+      truck_red: buildSemTex("truck", "red"),
+      truck_green: buildSemTex("truck", "green"),
+      breaker_red_vertical: buildSemTex("breaker", "red_vertical"),
+      breaker_green_horizontal: buildSemTex("breaker", "green_horizontal"),
+      earth_red_vertical: buildSemTex("earth", "red_vertical"),
+      earth_green_horizontal: buildSemTex("earth", "green_horizontal")
+    };
+    const semInstMats = {
+      truck_red: new THREE.MeshBasicMaterial({ map: semTextures.truck_red }),
+      truck_green: new THREE.MeshBasicMaterial({ map: semTextures.truck_green }),
+      breaker_red_vertical: new THREE.MeshBasicMaterial({ map: semTextures.breaker_red_vertical }),
+      breaker_green_horizontal: new THREE.MeshBasicMaterial({ map: semTextures.breaker_green_horizontal }),
+      earth_red_vertical: new THREE.MeshBasicMaterial({ map: semTextures.earth_red_vertical }),
+      earth_green_horizontal: new THREE.MeshBasicMaterial({ map: semTextures.earth_green_horizontal })
+    };
 
-    if (label) {
-      ctx.fillStyle = "#1E293B";
-      ctx.font = "700 12px 'Noto Sans SC', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(label, x, y + r + 15);
-    }
-    ctx.restore();
+    SHARED_CAB_ASSETS = {
+      steelMat: steelMat,
+      darkInteriorMat: darkInteriorMat,
+      pixOuterMat: pixOuterMat,
+      pixInnerMat: pixInnerMat,
+      relayCaseMat: relayCaseMat,
+      meterCaseMat: meterCaseMat,
+      cd40CaseMat: cd40CaseMat,
+      cvdCaseMat: cvdCaseMat,
+      epdmRubberMat: epdmRubberMat,
+      blackPlasticMat: blackPlasticMat,
+      handleMat: handleMat,
+      chromeMat: chromeMat,
+      darkSteelMat: darkSteelMat,
+      brassMat: brassMat,
+      phenolicMat: phenolicMat,
+      whiteBarMat: whiteBarMat,
+      redPushMat: redPushMat,
+      glassMat: glassMat,
+      goldKeyMat: goldKeyMat,
+      lotoRedMat: lotoRedMat,
+      lotoBlueMat: lotoBlueMat,
+      poleMat: poleMat,
+      chassisMat: chassisMat,
+      semTextures: semTextures,
+      semInstMats: semInstMats,
+      unitBoxGeom: unitBoxGeom,
+      unitPlaneGeom: unitPlaneGeom,
+      unitCylZGeom: unitCylZGeom,
+      unitCylYGeom: unitCylYGeom,
+      semSquareGeom: semSquareGeom,
+      semCircleGeom: semCircleGeom,
+      midDoorCutoutGeom: midDoorCutoutGeom,
+      instMatteStdMat: instMatteStdMat,
+      instMetalStdMat: instMetalStdMat,
+      instBasicWhiteMat: instBasicWhiteMat,
+      lampInstMat: lampInstMat,
+      barInstMat: barInstMat,
+      earthLeverInstMat: earthLeverInstMat,
+      scratchCanvases: scratchCanvases,
+      lampDomeGeom: lampDomeGeom,
+      poleGeom: poleGeom
+    };
+    return SHARED_CAB_ASSETS;
   }
 
-  function drawCvdUnit(ctx, x, y, w, h, isLive) {
-    ctx.save();
-    ctx.fillStyle = "#26303B";
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = "#64748B";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x, y, w, h);
+  function drawRoundedRectPath(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
 
-    ctx.fillStyle = "#CBD5E1";
-    ctx.font = "700 11px 'IBM Plex Sans', sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText("CVD9-Q", x + 6, y + 14);
+  /**
+   * 统一计算 10kV PIX 低压仪表室前门 3D 物理元件与高清面板贴图共用坐标
+   * 保证 3D 凸起继电器/指示灯/手枪开关/铜压板/旋钮与底层标牌及 ALRoomLogic 热点毫米级对齐
+   */
+  function getCabinetFrontLayout(vis) {
+    const tpl = vis.panelTemplate || "pix_feeder";
+    const isG10 = vis.cabId === "G10" || Boolean(vis.hasBztPlate);
+    const hasRelay = tpl === "pix_feeder" || tpl === "pix_motor";
+    const isMotor = tpl === "pix_motor";
+    const isPt = tpl === "pix_pt";
+    const isIso = tpl === "pix_iso";
+    const isVsiOut = tpl === "pix_vsi_out";
 
-    // L1 L2 L3 三相带电霓虹灯
-    const labels = ["L1", "L2", "L3"];
-    for (let i = 0; i < 3; i++) {
-      const lx = x + 22 + i * 32;
-      const ly = y + h - 16;
-      ctx.beginPath();
-      ctx.arc(lx, ly, 7, 0, Math.PI * 2);
-      ctx.fillStyle = isLive ? "#FF2E2E" : "#3F2629";
-      ctx.fill();
-      if (isLive) {
-        ctx.strokeStyle = "#FCA5A5";
-        ctx.lineWidth = 2;
-        ctx.stroke();
+    const layout = {
+      tpl: tpl,
+      relay: null,
+      lamps: [],
+      meter: null,
+      analogMeters: [],
+      cd40: null,
+      pistol: null,
+      localRemote: null,
+      vsiDol: null,
+      aptKnob: null,
+      cbCloseBtn: null,
+      mvLight: { x: isMotor ? 0.18 : 0.16, y: 1.64 },
+      testLinks: [],
+      cvdUnits: [],
+      qrPos: { x: -0.365, y: 1.615 },
+      semaphores: {
+        x: 0.342,
+        truckY: 2.045,
+        breakerY: vis.hasBreaker ? 1.885 : null,
+        earthY: vis.hasEarth ? 1.725 : null
+      },
+      handlePos: { x: 0.382, y: 2.155 }
+    };
+
+    const linksData = Array.isArray(vis.testLinks) ? vis.testLinks : [];
+    const cvdData = Array.isArray(vis.cvdUnits) && vis.cvdUnits.length > 0
+      ? vis.cvdUnits
+      : [{ id: "cvd_main", tag: "", live: Boolean(vis.cvdLive) }];
+
+    if (isMotor) {
+      // G03 / G11 / G17 / G20 实景镜像：大号 PowerLogic P343 居右，左列灯/PM4633/CD40-3/4压板/红按钮/旋钮
+      layout.relay = { x: 0.125, y: 1.995, w: 0.242, h: 0.358, d: 0.028, isP343: true };
+      layout.lamps = [
+        { key: "cbClose", label: "CB CLOSE", x: -0.355, y: 2.172 },
+        { key: "cbOpen", label: "CB OPEN", x: -0.265, y: 2.172 },
+        { key: "cbCharged", label: "CB CHARGED", x: -0.175, y: 2.172 }
+      ];
+      layout.meter = { x: -0.312, y: 2.055, w: 0.114, h: 0.104, d: 0.013, model: vis.meterModel || "PM4633" };
+      layout.cd40 = { x: -0.155, y: 2.062, w: 0.068, h: 0.068, d: 0.011 };
+      const motorLinkXs = [-0.378, -0.298, -0.218, -0.138];
+      linksData.slice(0, 4).forEach(function (lk, idx) {
+        layout.testLinks.push({
+          id: lk.id,
+          label: lk.label,
+          closed: Boolean(lk.closed),
+          interactive: Boolean(lk.interactive),
+          x: motorLinkXs[idx],
+          y: 1.93
+        });
+      });
+      layout.cbCloseBtn = { x: -0.362, y: 1.825 };
+      layout.cvdUnits = [{ id: cvdData[0].id, tag: cvdData[0].tag || "", x: -0.285, y: 1.69, w: 0.128, h: 0.062 }];
+      layout.pistol = { x: -0.11, y: 1.71 };
+      layout.localRemote = { x: -0.004, y: 1.678 };
+      layout.vsiDol = { x: 0.086, y: 1.678 };
+      layout.qrPos = { x: -0.382, y: 1.605 };
+    } else if (isPt) {
+      // G02 / G09 / G21 / BH01 / BH04 PT 柜：双模拟方形表 (kV 0-12kV + V 0-100V) + CD40-3 + APT 相间切换
+      layout.analogMeters = [
+        { id: "kv", x: -0.175, y: 2.085, w: 0.132, h: 0.132, d: 0.013, maxVal: 12, unit: "kV" },
+        { id: "v", x: 0.045, y: 2.085, w: 0.132, h: 0.132, d: 0.013, maxVal: 100, unit: "V" }
+      ];
+      layout.cd40 = { x: -0.065, y: 1.938, w: 0.07, h: 0.07, d: 0.011 };
+      layout.aptKnob = { x: -0.065, y: 1.785 };
+      layout.cvdUnits = [{ id: cvdData[0].id, tag: cvdData[0].tag || "", x: -0.275, y: 1.735, w: 0.134, h: 0.066 }];
+      layout.qrPos = { x: -0.355, y: 1.615 };
+    } else if (isIso) {
+      // G07 / G15 隔离柜：极简低压仪表门 (CD40-3 + 1x CVD9-Q + LIGHTING IN MV ROOM)
+      layout.cd40 = { x: -0.03, y: 1.96, w: 0.074, h: 0.074, d: 0.011 };
+      layout.cvdUnits = [{ id: cvdData[0].id, tag: cvdData[0].tag || "", x: -0.275, y: 1.735, w: 0.134, h: 0.066 }];
+      layout.qrPos = { x: -0.355, y: 1.615 };
+    } else if (isVsiOut) {
+      // BH02 / BH03 / BH05 / BH06 变频出线切换柜
+      layout.lamps = [
+        { key: "cbClose", label: "CB CLOSE", x: -0.24, y: 2.165 },
+        { key: "cbOpen", label: "CB OPEN", x: -0.12, y: 2.165 },
+        { key: "cbCharged", label: "CB CHARGED", x: 0.0, y: 2.165 }
+      ];
+      layout.cd40 = { x: -0.215, y: 1.985, w: 0.07, h: 0.07, d: 0.011 };
+      layout.localRemote = { x: -0.065, y: 1.98 };
+      layout.pistol = { x: 0.08, y: 1.98 };
+      layout.cvdUnits = [{ id: cvdData[0].id, tag: cvdData[0].tag || "", x: -0.275, y: 1.735, w: 0.134, h: 0.066 }];
+      layout.qrPos = { x: -0.355, y: 1.615 };
+    } else {
+      // 标准进线 / 馈线 / VSI 进线 / 母联柜 (G01, G04, G05, G06, G08, G10, G12, G13, G14, G16, G18, G19, G22)
+      layout.relay = { x: -0.28, y: 2.035, w: 0.236, h: 0.34, d: 0.028, isP343: false };
+      layout.lamps = [
+        { key: "cbClose", label: "CB CLOSE", x: -0.065, y: 2.172 },
+        { key: "cbOpen", label: "CB OPEN", x: 0.025, y: 2.172 },
+        { key: "cbCharged", label: "CB CHARGED", x: 0.115, y: 2.172 }
+      ];
+      layout.meter = { x: -0.045, y: 2.065, w: 0.114, h: 0.104, d: 0.013, model: vis.meterModel || "PM4633" };
+      layout.cd40 = { x: 0.195, y: 2.09, w: 0.068, h: 0.068, d: 0.011 };
+      layout.pistol = { x: 0.1, y: isG10 ? 1.99 : 1.94 };
+      layout.localRemote = { x: -0.045, y: 1.93 };
+
+      if (isG10) {
+        const g10Xs = [-0.01, 0.08, 0.17];
+        linksData.slice(0, 3).forEach(function (lk, idx) {
+          layout.testLinks.push({
+            id: lk.id,
+            label: lk.label,
+            closed: Boolean(lk.closed),
+            interactive: Boolean(lk.interactive),
+            x: g10Xs[idx],
+            y: 1.81
+          });
+        });
+      } else if (linksData.length >= 2) {
+        const pairXs = [-0.03, 0.075];
+        linksData.slice(0, 2).forEach(function (lk, idx) {
+          layout.testLinks.push({
+            id: lk.id,
+            label: lk.label,
+            closed: Boolean(lk.closed),
+            interactive: Boolean(lk.interactive),
+            x: pairXs[idx],
+            y: 1.8
+          });
+        });
+      } else if (linksData.length === 1) {
+        layout.testLinks.push({
+          id: linksData[0].id,
+          label: linksData[0].label,
+          closed: Boolean(linksData[0].closed),
+          interactive: Boolean(linksData[0].interactive),
+          x: -0.045,
+          y: 1.795
+        });
       }
-      ctx.fillStyle = "#E2E8F0";
-      ctx.font = "700 10px 'IBM Plex Sans', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(labels[i], lx, ly - 10);
+
+      if (cvdData.length >= 2) {
+        layout.cvdUnits = [
+          { id: cvdData[0].id, tag: cvdData[0].tag || "OUTGOING SIDE INDICATOR", x: -0.275, y: 1.78, w: 0.138, h: 0.062 },
+          { id: cvdData[1].id, tag: cvdData[1].tag || "INCOMING SIDE INDICATOR", x: -0.275, y: 1.69, w: 0.138, h: 0.062 }
+        ];
+        layout.qrPos = { x: -0.365, y: 1.608 };
+      } else {
+        layout.cvdUnits = [
+          { id: cvdData[0].id, tag: cvdData[0].tag || "", x: -0.275, y: 1.74, w: 0.138, h: 0.066 }
+        ];
+        layout.qrPos = { x: -0.365, y: 1.615 };
+      }
     }
-    ctx.restore();
+
+    if (!hasRelay) {
+      layout.relay = null;
+    }
+    return layout;
   }
 
-  function drawRelayBox(ctx, x, y, w, h, modelText, telemetry, isMotor) {
-    ctx.save();
-    // 施耐德 PowerLogic P3F60 / P343 炭灰保护装置外壳
-    ctx.fillStyle = "#2D333B";
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = "#111827";
-    ctx.lineWidth = 3;
-    ctx.strokeRect(x, y, w, h);
+  /**
+   * 1. 高清绘制凸起 3D PowerLogic P3F60 / P343 微机保护装置前面板 (320x440)
+   */
+  function paintRelayFaceCanvas(canvas, vis, isP343) {
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    const tel = vis.telemetry || {};
 
-    // 绿色小标识条
+    // 深炭灰微机保护外壳面板 #30353B
+    ctx.fillStyle = "#30353B";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "#181C20";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, w - 6, h - 6);
+
+    // 顶部品牌标与 4 颗状态指示灯 (ON 绿灯常亮)
+    ctx.fillStyle = "#E2E8F0";
+    ctx.font = "700 17px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("PowerLogic", 16, 26);
     ctx.fillStyle = "#1EA84C";
-    ctx.fillRect(x + 6, y + 6, 44, 5);
-    ctx.fillStyle = "#CBD5E1";
-    ctx.font = "700 12px 'IBM Plex Sans', sans-serif";
-    ctx.textAlign = "right";
-    const shortModel = String(modelText || (isMotor ? "P343" : "P3F60"))
-      .split("+")[0]
-      .trim();
-    ctx.fillText(shortModel, x + w - 8, y + 16, Math.max(48, w - 64));
+    ctx.fillRect(16, 32, 68, 4);
 
-    // LCD 显示屏
-    const lcdX = x + 10;
-    const lcdY = y + 24;
-    const lcdW = w - 20;
-    const lcdH = Math.min(78, h - 56);
-    ctx.fillStyle = "#0F2436";
+    ctx.fillStyle = "#94A3B8";
+    ctx.font = "700 15px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText(isP343 ? "P343" : "P3F60", w - 16, 26);
+
+    const topLeds = [
+      { lbl: "ON", on: true, col: "#22C55E" },
+      { lbl: "RUN", on: Boolean(vis.busLive), col: "#22C55E" },
+      { lbl: "TRIP", on: false, col: "#EF4444" },
+      { lbl: "ALM", on: false, col: "#F59E0B" }
+    ];
+    topLeds.forEach(function (ld, idx) {
+      const lx = 152 + idx * 38;
+      ctx.beginPath();
+      ctx.arc(lx, 46, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = ld.on ? ld.col : "#1E242B";
+      ctx.fill();
+      ctx.fillStyle = "#CBD5E1";
+      ctx.font = "600 9px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(ld.lbl, lx, 62);
+    });
+
+    // 左侧单色背光 LCD 液晶屏 + 右侧中文保护信号灯带 (100% 贴合照片 1 / 4 / 5)
+    const lcdX = 14;
+    const lcdY = 72;
+    const lcdW = 174;
+    const lcdH = 128;
+    ctx.fillStyle = "#1F2933";
+    ctx.fillRect(lcdX - 3, lcdY - 3, lcdW + 6, lcdH + 6);
+    ctx.fillStyle = "#C9DAC4";
     ctx.fillRect(lcdX, lcdY, lcdW, lcdH);
-    ctx.strokeStyle = "#475569";
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#4B5D4A";
+    ctx.lineWidth = 2;
     ctx.strokeRect(lcdX, lcdY, lcdW, lcdH);
 
-    const vStr = (telemetry.voltageKv || "0.0") + " " + (telemetry.unitV || "kV");
-    const aStr = (telemetry.currentA || "0") + " A";
-    const fStr = (telemetry.freqHz || "0.0") + " Hz";
+    // LCD 顶栏与实时遥测数据
+    ctx.fillStyle = "#263829";
+    ctx.fillRect(lcdX, lcdY, lcdW, 20);
+    ctx.fillStyle = "#E9F5E6";
+    ctx.font = "700 12px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(vis.code + "  " + (isP343 ? "MOTOR" : "FEEDER"), lcdX + 6, lcdY + 14);
+    ctx.textAlign = "right";
+    ctx.fillText(tel.freqHz ? tel.freqHz + "Hz" : "50.0Hz", lcdX + lcdW - 6, lcdY + 14);
 
-    ctx.fillStyle = telemetry.tone === "live" ? "#FCA5A5" : telemetry.tone === "vsi" ? "#7DD3FC" : "#86EFAC";
+    ctx.fillStyle = "#102014";
     ctx.font = "700 16px 'IBM Plex Sans', sans-serif";
     ctx.textAlign = "left";
-    ctx.fillText(vStr, lcdX + 7, lcdY + 21);
-    ctx.textAlign = "right";
-    ctx.fillText(aStr, lcdX + lcdW - 7, lcdY + 21);
+    ctx.fillText("Uab: " + (tel.voltageKv || "0.00") + " kV", lcdX + 8, lcdY + 44);
+    ctx.fillText("IL : " + (tel.currentA || "0.0") + " A", lcdX + 8, lcdY + 68);
+    ctx.font = "600 14px 'IBM Plex Sans', sans-serif";
+    ctx.fillText("P  : " + (tel.powerKw || "0.0") + " kW", lcdX + 8, lcdY + 90);
+    ctx.fillStyle = "#1E3A24";
+    ctx.font = "700 13px 'Noto Sans SC', sans-serif";
+    ctx.fillText((tel.statusLine || "正常待命").slice(0, 11), lcdX + 8, lcdY + 116);
 
+    // 右侧白底中文报警灯贴纸条 (P343 12行 / P3F60 10行)
+    const stripX = 198;
+    const stripY = 72;
+    const stripW = 108;
+    const stripH = 198;
+    ctx.fillStyle = "#ECEFF2";
+    ctx.fillRect(stripX, stripY, stripW, stripH);
+    ctx.strokeStyle = "#1E242B";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(stripX, stripY, stripW, stripH);
+
+    const alarms = isP343
+      ? ["过流保护I段", "过流保护II段", "电动机差动", "零序过流", "低电压保护", "过热保护", "堵转保护", "不平衡电流", "负序电压", "备用信号1", "备用信号2", "装置告警"]
+      : ["速断保护", "过流I段", "过流II段", "零序保护", "低电压", "PT断线", "备自投动作", "弹簧未储能", "控回断线", "装置运行"];
+    const rowH = stripH / alarms.length;
+    alarms.forEach(function (txt, idx) {
+      const ry = stripY + idx * rowH;
+      if (idx > 0) {
+        ctx.fillStyle = "#CBD5E1";
+        ctx.fillRect(stripX, ry, stripW, 1);
+      }
+      const isActive = !isP343 && idx === alarms.length - 1;
+      ctx.fillStyle = isActive ? "#22C55E" : "#475569";
+      ctx.fillRect(stripX + 4, ry + rowH * 0.3, 8, Math.max(4, rowH * 0.4));
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "600 10px 'Noto Sans SC', sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(txt, stripX + 16, ry + rowH * 0.74, stripW - 20);
+    });
+
+    // 下部施耐德标志性操作按键区: 红O / 绿I / 绿Home / 蓝R / 方向十字键 / USB橡胶盖 / F1-F6
+    // O / I 按键
+    ctx.fillStyle = "#DC2626";
+    ctx.fillRect(20, 214, 34, 28);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 15px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("O", 37, 234);
+
+    ctx.fillStyle = "#16A34A";
+    ctx.fillRect(64, 214, 34, 28);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillText("I", 81, 234);
+
+    // 绿 Home & 蓝 R
+    ctx.fillStyle = "#15803D";
+    ctx.fillRect(114, 214, 32, 28);
+    ctx.fillStyle = "#2563EB";
+    ctx.fillRect(154, 214, 32, 28);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 13px 'IBM Plex Sans', sans-serif";
+    ctx.fillText("H", 130, 233);
+    ctx.fillText("R", 170, 233);
+
+    // 十字方向导航键 + OK
+    const dcx = 104;
+    const dcy = 310;
+    ctx.fillStyle = "#47505A";
+    ctx.fillRect(dcx - 42, dcy - 14, 84, 28);
+    ctx.fillRect(dcx - 14, dcy - 42, 28, 84);
+    ctx.fillStyle = "#1E293B";
+    ctx.fillRect(dcx - 13, dcy - 13, 26, 26);
     ctx.fillStyle = "#E2E8F0";
+    ctx.font = "700 10px 'IBM Plex Sans', sans-serif";
+    ctx.fillText("OK", dcx, dcy + 4);
+
+    // 右侧黑色 USB 橡胶防尘盖 + F1-F4 键
+    ctx.fillStyle = "#181C20";
+    ctx.fillRect(216, 288, 28, 52);
+    ctx.fillStyle = "#94A3B8";
+    ctx.font = "600 9px 'IBM Plex Sans', sans-serif";
+    ctx.fillText("USB", 230, 352);
+
+    for (let f = 0; f < 4; f++) {
+      const fx = 22 + f * 72;
+      ctx.fillStyle = "#47505A";
+      ctx.fillRect(fx, 368, 56, 22);
+      ctx.fillStyle = "#E2E8F0";
+      ctx.font = "700 11px 'IBM Plex Sans', sans-serif";
+      ctx.fillText("F" + (f + 1), fx + 28, 383);
+    }
+
+    // 底部 Schneider Electric 铭刻
+    ctx.fillStyle = "#94A3B8";
     ctx.font = "600 13px 'IBM Plex Sans', sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText(fStr, lcdX + 7, lcdY + 42);
-    if (Number(telemetry.powerKw) > 0) {
-      ctx.textAlign = "right";
-      ctx.fillText(telemetry.powerKw + " kW", lcdX + lcdW - 7, lcdY + 42);
-    }
-
-    ctx.fillStyle = "#F8FAFC";
-    ctx.font = "600 12px 'Noto Sans SC', sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText((telemetry.statusLine || "").slice(0, 11), lcdX + 7, lcdY + lcdH - 9);
-
-    // 底部按键阵列
-    const keyY = lcdY + lcdH + 8;
-    for (let k = 0; k < 5; k++) {
-      ctx.fillStyle = k === 0 ? "#22C55E" : k === 4 ? "#EF4444" : "#64748B";
-      ctx.fillRect(x + 12 + k * ((w - 28) / 5), keyY, 16, 10);
-    }
-    ctx.restore();
+    ctx.textAlign = "center";
+    ctx.fillText("Schneider Electric", w / 2, h - 16);
   }
 
-  function drawAnalogVoltmeter(ctx, x, y, size, kvValue, label) {
-    ctx.save();
-    ctx.fillStyle = "#1E293B";
-    ctx.fillRect(x, y, size, size);
-    ctx.fillStyle = "#F8FAFC";
-    ctx.fillRect(x + 6, y + 6, size - 12, size - 12);
+  /**
+   * 2. 高清绘制凸起 3D PM5560 / EasyLogic PM4633 数字多功能电表前面板 (256x256)
+   */
+  function paintMeterFaceCanvas(canvas, vis, modelName) {
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    const is5560 = modelName === "PM5560";
+    const tel = vis.telemetry || {};
 
-    const cx = x + 14;
-    const cy = y + size - 14;
-    const r = size - 32;
-    ctx.strokeStyle = "#334155";
+    ctx.fillStyle = is5560 ? "#282C30" : "#404449";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "#14171A";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, w - 6, h - 6);
+
+    // 顶标 + 绿色心跳 LED
+    ctx.fillStyle = "#E2E8F0";
+    ctx.font = "700 14px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(is5560 ? "PowerLogic PM5560" : "EasyLogic PM4633", 14, 24);
+    ctx.beginPath();
+    ctx.arc(w - 20, 19, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = "#22C55E";
+    ctx.fill();
+
+    // 背光液晶屏幕 (复刻照片 1/4/5 淡青灰背光黑字或深蓝高对比读数)
+    const sx = 16;
+    const sy = 36;
+    const sw = w - 32;
+    const sh = 162;
+    ctx.fillStyle = is5560 ? "#DDEBF4" : "#DCE7F0";
+    ctx.fillRect(sx, sy, sw, sh);
+    ctx.strokeStyle = "#1E293B";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(sx, sy, sw, sh);
+
+    // 屏顶标题栏
+    ctx.fillStyle = "#1E3A5F";
+    ctx.fillRect(sx, sy, sw, 24);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 12px 'IBM Plex Sans', 'Noto Sans SC', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("汇总 Summary", sx + 8, sy + 16);
+    ctx.textAlign = "right";
+    ctx.fillText(tel.powerFactor || "0.95", sx + sw - 8, sy + 16);
+
+    // 4行实景电表数值 (V avg / I avg / P总 / 电能)
+    const rows = [
+      { k: "V avg", v: (tel.phaseVoltageV || "0.0") + " V" },
+      { k: "I avg", v: (tel.currentA || "0.0000") + " A" },
+      { k: "P总", v: (tel.powerKw || "0.00") + " kW" },
+      { k: "E总", v: tel.energyText || "0.000 MWh" }
+    ];
+    rows.forEach(function (r, idx) {
+      const ry = sy + 50 + idx * 32;
+      if (idx > 0) {
+        ctx.fillStyle = "#B6C9D8";
+        ctx.fillRect(sx + 6, ry - 22, sw - 12, 1);
+      }
+      ctx.fillStyle = "#334155";
+      ctx.font = "700 14px 'IBM Plex Sans', 'Noto Sans SC', sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(r.k, sx + 8, ry);
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "700 18px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillText(r.v, sx + sw - 8, ry);
+    });
+
+    // 底部 4 只 (PM5560) 或 3 只 (PM4633) 椭圆实体按键
+    const btnCount = is5560 ? 4 : 3;
+    const gap = sw / btnCount;
+    for (let b = 0; b < btnCount; b++) {
+      const bx = sx + gap * (b + 0.5);
+      ctx.fillStyle = "#181C20";
+      drawRoundedRectPath(ctx, bx - 18, 212, 36, 18, 9);
+      ctx.fill();
+      ctx.strokeStyle = "#94A3B8";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+  }
+
+  /**
+   * 3. 高清绘制 PT 柜 96x96 指针式方形电压表 (0-12kV / 0-100V，照片 3)
+   */
+  function paintAnalogMeterCanvas(canvas, value, maxVal, unit) {
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+
+    ctx.fillStyle = "#202428";
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = "#F4F5F3";
+    ctx.fillRect(14, 14, w - 28, h - 28);
+    ctx.strokeStyle = "#94A3B8";
     ctx.lineWidth = 2;
+    ctx.strokeRect(14, 14, w - 28, h - 28);
+
+    // 左下原点 90° 扇形刻度弧
+    const cx = 42;
+    const cy = h - 42;
+    const r = w - 86;
+
+    ctx.strokeStyle = "#1E293B";
+    ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.arc(cx, cy, r, -Math.PI / 2, 0);
     ctx.stroke();
 
-    const ratio = clamp(Number(kvValue) / 12.0, 0, 1);
-    const angle = -Math.PI / 2 + ratio * (Math.PI / 2);
-    ctx.strokeStyle = "#DC2626";
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(angle) * (r - 4), cy + Math.sin(angle) * (r - 4));
-    ctx.stroke();
-
-    ctx.fillStyle = "#0F1D2E";
-    ctx.font = "700 12px 'IBM Plex Sans', sans-serif";
-    ctx.textAlign = "right";
-    ctx.fillText(label || "kV", x + size - 10, y + 22);
-    ctx.fillText(String(kvValue || "0.0"), x + size - 10, y + size - 12);
-    ctx.restore();
-  }
-
-  function drawMimicStrip(ctx, x, y, w, h, vis) {
-    ctx.save();
-    // 实景暗红色单线模拟图条
-    ctx.strokeStyle = "#8C232C";
-    ctx.lineWidth = 4;
-
-    const cx = x + w / 2;
-    ctx.beginPath();
-    ctx.moveTo(x + 6, y + 20);
-    ctx.lineTo(x + w - 6, y + 20);
-    ctx.moveTo(cx, y + 20);
-    ctx.lineTo(cx, y + h - 22);
-    ctx.stroke();
-
-    // 手车双向箭头符号
-    const truckColor = vis.truck === "work" ? "#DC2626" : "#B45309";
-    ctx.strokeStyle = truckColor;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(cx - 8, y + 54);
-    ctx.lineTo(cx, y + 46);
-    ctx.lineTo(cx + 8, y + 54);
-    ctx.moveTo(cx - 8, y + h - 66);
-    ctx.lineTo(cx, y + h - 58);
-    ctx.lineTo(cx + 8, y + h - 66);
-    ctx.stroke();
-
-    // 中部红合绿分发光断路器方块
-    const boxY = y + h / 2 - 22;
-    ctx.fillStyle = "#1E293B";
-    ctx.fillRect(cx - 14, boxY, 28, 44);
-    if (vis.hasBreaker) {
-      const closed = vis.breaker === "closed";
-      ctx.fillStyle = closed ? "#EF4444" : "#22C55E";
-      if (closed) {
-        ctx.fillRect(cx - 4, boxY + 6, 8, 32);
-      } else {
-        ctx.fillRect(cx - 10, boxY + 18, 20, 8);
-      }
-    } else {
-      ctx.fillStyle = vis.truck === "work" ? "#EF4444" : "#F59E0B";
-      ctx.fillRect(cx - 4, boxY + 8, 8, 28);
-    }
-
-    // 底部接地刀状态灯
-    if (vis.hasEarth) {
-      const eClosed = vis.earth === "closed";
-      ctx.beginPath();
-      ctx.arc(cx, y + h - 22, 9, 0, Math.PI * 2);
-      ctx.fillStyle = eClosed ? "#F59E0B" : "#16A34A";
-      ctx.fill();
+    const ticks = maxVal === 12 ? [0, 3, 6, 9, 12] : [0, 25, 50, 75, 100];
+    ticks.forEach(function (tv, idx) {
+      const frac = idx / (ticks.length - 1);
+      const ang = -Math.PI / 2 + frac * (Math.PI / 2);
       ctx.strokeStyle = "#1E293B";
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * (r - 12), cy + Math.sin(ang) * (r - 12));
+      ctx.lineTo(cx + Math.cos(ang) * (r + 4), cy + Math.sin(ang) * (r + 4));
+      ctx.stroke();
+
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "700 18px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        String(tv),
+        cx + Math.cos(ang) * (r - 28),
+        cy + Math.sin(ang) * (r - 28) + 6
+      );
+    });
+
+    // 细刻度
+    for (let s = 0; s <= 24; s++) {
+      const ang = -Math.PI / 2 + (s / 24) * (Math.PI / 2);
+      ctx.strokeStyle = "#475569";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * (r - 6), cy + Math.sin(ang) * (r - 6));
+      ctx.lineTo(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
       ctx.stroke();
     }
-    ctx.restore();
+
+    // 单位大字 (kV / V)
+    ctx.fillStyle = "#0F172A";
+    ctx.font = "700 30px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText(unit, w - 28, 56);
+
+    // 黑色指针 + 底部中心转轴帽
+    const ratio = clamp(Number(value || 0) / maxVal, 0, 1);
+    const pAng = -Math.PI / 2 + ratio * (Math.PI / 2);
+    ctx.strokeStyle = "#111827";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(pAng) * (r - 8), cy + Math.sin(pAng) * (r - 8));
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+    ctx.fillStyle = "#1E242B";
+    ctx.fill();
   }
 
-  function paintPixUpperCanvas(canvas, vis) {
+  /**
+   * 4. 高清绘制 CD40-3 温湿度控制器前面板 (160x160，照片 1/3/4/5/7/8)
+   */
+  function paintCd40FaceCanvas(canvas, envSensor) {
     const ctx = canvas.getContext("2d");
     const w = canvas.width;
     const h = canvas.height;
+    const env = envSensor || { tempC: 28, humidityPct: 40, running: true };
 
-    // 浅暖灰金属漆底色 #DCDEDB
-    ctx.fillStyle = "#DCDEDB";
+    ctx.fillStyle = "#C5C8CA";
     ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "#7D838A";
+    ctx.lineWidth = 5;
+    ctx.strokeRect(3, 3, w - 6, h - 6);
 
-    // ===== 顶眉：左侧浅灰配大号红字 + 右侧施耐德翡翠绿 PIX 标识 =====
-    const hdrH = 66;
-    ctx.fillStyle = "#E6E8E5";
-    ctx.fillRect(0, 0, w * 0.64, hdrH);
-    ctx.fillStyle = "#1EA84C";
-    ctx.fillRect(w * 0.64, 0, w * 0.36, hdrH);
-
-    // 左侧红色柜名
-    ctx.fillStyle = "#C92A2A";
-    ctx.font = "700 24px 'Noto Sans SC', 'Microsoft YaHei', sans-serif";
+    ctx.fillStyle = "#1E293B";
+    ctx.font = "700 13px 'IBM Plex Sans', sans-serif";
     ctx.textAlign = "left";
-    const leftTitle =
-      vis.siteCode && vis.siteCode !== vis.code
-        ? "10kV " + vis.siteCode + " (" + vis.code + ")"
-        : "10kV " + vis.code + " " + vis.shortName.replace(/^10kV\s*[I]{1,3}段\s*/, "");
-    ctx.fillText(leftTitle.slice(0, 15), 14, 30);
+    ctx.fillText("CD40-3", 12, 22);
 
-    ctx.fillStyle = "#334155";
-    ctx.font = "600 15px 'Noto Sans SC', sans-serif";
-    ctx.fillText(vis.drawingCode + " · " + vis.shortName.slice(0, 13), 14, 54);
+    // 绿色运行指示灯
+    ctx.beginPath();
+    ctx.arc(w - 20, 18, 5, 0, Math.PI * 2);
+    ctx.fillStyle = env.running !== false ? "#22C55E" : "#475569";
+    ctx.fill();
 
-    // 右侧施耐德绿底白字 PIX Logo
-    ctx.fillStyle = "#FFFFFF";
-    ctx.font = "700 24px 'IBM Plex Sans', sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("PIX", w * 0.82, 30);
-    ctx.font = "600 13px 'IBM Plex Sans', sans-serif";
-    ctx.fillText("Schneider Electric", w * 0.82, 51);
+    // 双行黑底红色 7 段数码管 (上: °C / 下: %RH)
+    ctx.fillStyle = "#15181C";
+    ctx.fillRect(14, 30, w - 28, 42);
+    ctx.fillRect(14, 78, w - 28, 42);
 
-    // 分隔线
-    ctx.fillStyle = "#94A3B8";
-    ctx.fillRect(0, hdrH, w, 3);
+    ctx.fillStyle = "#FF3B30";
+    ctx.font = "700 28px 'IBM Plex Sans', monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(String(env.tempC), w - 42, 61);
+    ctx.fillText(String(env.humidityPct), w - 42, 109);
 
-    // 右侧保留模拟图区域 (x = 428..500)
-    drawMimicStrip(ctx, 430, hdrH + 14, 70, h - hdrH - 28, vis);
+    ctx.fillStyle = "#CBD5E1";
+    ctx.font = "700 11px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("C", w - 34, 58);
+    ctx.fillText("%", w - 34, 106);
 
-    const isClosed = vis.hasBreaker && vis.breaker === "closed";
-    const isOpen = vis.hasBreaker && vis.breaker === "open";
+    // 底部设定旋钮与微标
+    ctx.beginPath();
+    ctx.arc(w / 2, 139, 11, 0, Math.PI * 2);
+    ctx.fillStyle = "#9BA3AC";
+    ctx.fill();
+    ctx.strokeStyle = "#475569";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
 
-    if (vis.panelTemplate === "pix_motor") {
-      // ===== 电动机柜实景镜像布局 (G03, G11, G17, G20): 左侧灯/表/6压板/急停/旋钮，右侧大号 P343 =====
-      drawPilotLamp(ctx, 42, 102, 10, "#EF4444", isClosed, "合闸");
-      drawPilotLamp(ctx, 88, 102, 10, "#22C55E", isOpen, "分闸");
-      drawPilotLamp(ctx, 134, 102, 10, "#F8FAFC", vis.busLive, "储能");
+  /**
+   * 5. 高清绘制 CVD9-Q 核相/带电显示器前面板 (256x128，照片 1/3/4/5)
+   */
+  function paintCvdFaceCanvas(canvas, unit) {
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    const isLive = Boolean(unit && unit.live);
 
-      // 左侧方表
-      ctx.fillStyle = "#1E293B";
-      ctx.fillRect(162, 82, 68, 52);
-      ctx.fillStyle = "#38BDF8";
-      ctx.font = "700 15px 'IBM Plex Sans', sans-serif";
+    ctx.fillStyle = "#23262A";
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = "#AEB2B6";
+    ctx.fillRect(10, 10, w - 20, h - 20);
+    ctx.strokeStyle = "#3F464F";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(10, 10, w - 20, h - 20);
+
+    // 顶部文字 + Power 绿灯 + Block 红灯
+    ctx.fillStyle = "#1E242B";
+    ctx.font = "700 13px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("CVD9-Q  Voltage Indicator", 18, 29);
+
+    ctx.beginPath();
+    ctx.arc(204, 24, 5, 0, Math.PI * 2);
+    ctx.fillStyle = "#22C55E";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(228, 24, 5, 0, Math.PI * 2);
+    ctx.fillStyle = isLive ? "#EF4444" : "#5A2A2D";
+    ctx.fill();
+
+    // L1 / L2 / L3 三相发光验电插孔 + Check 按钮
+    const phases = ["L1", "L2", "L3"];
+    phases.forEach(function (ph, idx) {
+      const px = 44 + idx * 54;
+      const py = 74;
+      ctx.fillStyle = "#1E242B";
+      ctx.font = "700 13px 'IBM Plex Sans', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(vis.telemetry.currentA + "A", 196, 114);
+      ctx.fillText(ph, px, 50);
 
-      // 6只连接片压板
-      for (let p = 0; p < 6; p++) {
-        ctx.fillStyle = "#B45309";
-        ctx.fillRect(22 + p * 33, 152, 22, 28);
-        ctx.fillStyle = "#FDE68A";
-        ctx.fillRect(29 + p * 33, 156, 8, 20);
+      // 发光氖灯外环
+      ctx.beginPath();
+      ctx.arc(px, py, 14, 0, Math.PI * 2);
+      ctx.fillStyle = "#2B3138";
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(px, py, 10, 0, Math.PI * 2);
+      ctx.fillStyle = isLive ? "#FF2A2A" : "#3E2628";
+      ctx.fill();
+
+      if (isLive) {
+        ctx.beginPath();
+        ctx.arc(px - 2, py - 2, 4, 0, Math.PI * 2);
+        ctx.fillStyle = "#FECACA";
+        ctx.fill();
       }
 
-      // 红色蘑菇头急停按钮 + 3只旋钮
-      ctx.fillStyle = "#FACC15";
-      ctx.fillRect(24, 200, 44, 44);
+      // 下方测试插孔
       ctx.beginPath();
-      ctx.arc(46, 222, 15, 0, Math.PI * 2);
-      ctx.fillStyle = "#DC2626";
+      ctx.arc(px, 102, 5, 0, Math.PI * 2);
+      ctx.fillStyle = "#111827";
       ctx.fill();
-      for (let sw = 0; sw < 3; sw++) {
-        const sx = 98 + sw * 46;
-        ctx.fillStyle = "#1E293B";
-        ctx.fillRect(sx - 14, 208, 28, 28);
-        ctx.strokeStyle = "#E2E8F0";
-        ctx.lineWidth = 3;
+    });
+
+    // 右侧 Check 灰色试验按钮
+    ctx.fillStyle = "#64748B";
+    drawRoundedRectPath(ctx, 198, 60, 38, 36, 5);
+    ctx.fill();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 10px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Check", 217, 82);
+  }
+
+  /**
+   * 6. 高清绘制发光指示信号灯箱 (Ψ 手车 / | 或 - 断路器 / 圆形接地刀)
+   */
+  function paintSemaphoreCanvas(canvas, kind, mode) {
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.fillStyle = "#1E2227";
+    ctx.fillRect(0, 0, w, h);
+
+    const s = w / 128;
+    ctx.save();
+    ctx.scale(s, s);
+    if (kind === "truck") {
+      const isRed = mode === "red";
+      const col = isRed ? "#FF3333" : "#00E65B";
+      const glow = isRed ? "rgba(255, 51, 51, 0.35)" : "rgba(0, 230, 91, 0.32)";
+      ctx.fillStyle = glow;
+      ctx.fillRect(8, 8, 112, 112);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 10;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(64, 18);
+      ctx.lineTo(64, 110);
+      ctx.moveTo(28, 30);
+      ctx.quadraticCurveTo(28, 72, 64, 72);
+      ctx.quadraticCurveTo(100, 72, 100, 30);
+      ctx.stroke();
+    } else if (kind === "breaker") {
+      const isClosed = mode === "red_vertical";
+      const col = isClosed ? "#FF3333" : "#00E65B";
+      ctx.fillStyle = isClosed ? "rgba(255, 51, 51, 0.32)" : "rgba(0, 230, 91, 0.3)";
+      ctx.fillRect(8, 8, 112, 112);
+      ctx.fillStyle = col;
+      if (isClosed) {
+        ctx.fillRect(55, 18, 18, 92);
+      } else {
+        ctx.fillRect(18, 55, 92, 18);
+      }
+    } else if (kind === "earth") {
+      const isClosed = mode === "red_vertical";
+      const col = isClosed ? "#FF3333" : "#00E65B";
+      ctx.beginPath();
+      ctx.arc(64, 64, 54, 0, Math.PI * 2);
+      ctx.fillStyle = isClosed ? "rgba(255, 51, 51, 0.28)" : "rgba(0, 230, 91, 0.26)";
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.fillStyle = col;
+      if (isClosed) {
+        ctx.fillRect(56, 22, 16, 84);
+      } else {
+        ctx.fillRect(22, 56, 84, 16);
+      }
+    }
+    ctx.restore();
+  }
+
+  /**
+   * 7. 高清绘制 EvoPact HVX 真空断路器手车正面机构面板 (透过玻璃观察窗完整展示 00093 计数器 + 黄⬆ + 红I/绿O)
+   */
+  function paintHvxFasciaCanvas(canvas, vis) {
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    const fascia = vis.hvxFascia || {};
+    const lit = Boolean(fascia.interiorLit || vis.mvLightOn);
+
+    ctx.save();
+    ctx.scale(w / 512, h / 256);
+
+    // 金属机构底板 (柜内照明灯打开时呈暖白明亮反射质感)
+    ctx.fillStyle = lit ? "#CACAC4" : "#80878F";
+    ctx.fillRect(0, 0, 512, 256);
+    ctx.strokeStyle = lit ? "#525860" : "#2D333B";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, 506, 250);
+
+    // 上部 EvoPact HVX 型号刻印
+    ctx.fillStyle = lit ? "#1E293B" : "#14181F";
+    ctx.font = "700 20px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(vis.hasBreaker ? "EvoPact HVX" : vis.panelTemplate === "pix_pt" ? "PAX-12 PT" : "UTX-12 ISO", 22, 34);
+
+    if (vis.hasBreaker) {
+      // 上部居中偏右 5 位机械动作计数器滚轮 (白字黑底 00093，确保透过观察窗完整清晰可见!)
+      const countStr = String(fascia.opsCountText || vis.opsCountText || "00093");
+      const cx0 = 264;
+      const cy0 = 16;
+      ctx.fillStyle = "#111519";
+      ctx.fillRect(cx0, cy0, 214, 52);
+      ctx.strokeStyle = "#475569";
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(cx0, cy0, 214, 52);
+
+      for (let d = 0; d < 5; d++) {
+        const dx = cx0 + 7 + d * 41;
+        ctx.fillStyle = "#1C2127";
+        ctx.fillRect(dx, cy0 + 6, 36, 40);
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = "700 30px 'IBM Plex Sans', monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(countStr[d] || "0", dx + 18, cy0 + 37);
+      }
+
+      // 左侧亮黄已储能旗标窗口 (黄色 #F2B811 + 粗黑箭头 ⬆ + 弹簧示意)
+      const sx = 54;
+      const sy = 92;
+      ctx.fillStyle = "#1E242B";
+      ctx.fillRect(sx - 6, sy - 30, 124, 24);
+      ctx.fillStyle = "#F8FAFC";
+      ctx.font = "700 14px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("SPRING CHARGED", sx + 56, sy - 13);
+
+      ctx.fillStyle = "#111519";
+      ctx.fillRect(sx - 6, sy - 4, 124, 96);
+      ctx.fillStyle = fascia.springCharged !== false ? "#F2B811" : "#E5E7EB";
+      ctx.fillRect(sx, sy + 2, 112, 84);
+      ctx.fillStyle = "#111519";
+      ctx.beginPath();
+      ctx.moveTo(sx + 56, sy + 14);
+      ctx.lineTo(sx + 84, sy + 44);
+      ctx.lineTo(sx + 68, sy + 44);
+      ctx.lineTo(sx + 68, sy + 76);
+      ctx.lineTo(sx + 44, sy + 76);
+      ctx.lineTo(sx + 44, sy + 44);
+      ctx.lineTo(sx + 28, sy + 44);
+      ctx.closePath();
+      ctx.fill();
+
+      // 底部螺旋弹簧图标
+      ctx.strokeStyle = "#1E242B";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(sx + 10, sy + 112);
+      for (let z = 0; z < 6; z++) {
+        ctx.lineTo(sx + 20 + z * 15, z % 2 === 0 ? sy + 102 : sy + 122);
+      }
+      ctx.lineTo(sx + 104, sy + 112);
+      ctx.stroke();
+
+      // 右侧分合闸机械旗标窗口: 红 I (合闸) / 绿 O (分闸)
+      const isClosed = fascia.breakerFlag === "I_RED" || vis.breaker === "closed";
+      const fx = 268;
+      const fy = 88;
+      ctx.fillStyle = "#111519";
+      ctx.fillRect(fx - 6, fy - 6, 178, 108);
+      ctx.fillStyle = isClosed ? "#D92525" : "#189B4D";
+      ctx.fillRect(fx, fy, 166, 96);
+
+      ctx.fillStyle = "#FFFFFF";
+      if (isClosed) {
+        ctx.fillRect(fx + 72, fy + 16, 22, 64);
+      } else {
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.lineWidth = 13;
         ctx.beginPath();
-        ctx.moveTo(sx - 8, 222);
-        ctx.lineTo(sx + 8, 222);
+        ctx.arc(fx + 83, fy + 48, 28, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // 右侧大号 P343 差动保护装置
-      drawRelayBox(ctx, 240, 82, 180, 174, "P343", vis.telemetry, true);
-
-      // 底部 CVD9-Q + 调度开关号 + 绿色资产二维码
-      drawCvdUnit(ctx, 22, 316, 114, 62, vis.cvdLive);
-      if (vis.switchNumber) {
-        ctx.fillStyle = "#FFFFFF";
-        ctx.fillRect(156, 326, 98, 34);
-        ctx.strokeStyle = "#DC2626";
-        ctx.lineWidth = 2.5;
-        ctx.strokeRect(156, 326, 98, 34);
-        ctx.fillStyle = "#DC2626";
-        ctx.font = "700 18px 'Noto Sans SC', sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillText(vis.switchNumber, 205, 349);
-      }
-      ctx.fillStyle = "#16A34A";
-      ctx.fillRect(280, 324, 44, 44);
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "700 11px 'Noto Sans SC', sans-serif";
+      // 底部位置字样
+      ctx.fillStyle = lit ? "#1E293B" : "#F1F5F9";
+      ctx.font = "700 20px 'Noto Sans SC', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("千里眼", 302, 350);
-    } else if (vis.panelTemplate === "pix_pt") {
-      // ===== PT 柜与 VSI 同期隔离柜 (G02, G09, G21, BH01, BH04): 两只指针式 kV 电压表 + 转换开关 =====
-      drawAnalogVoltmeter(ctx, 34, 92, 118, vis.telemetry.voltageKv, "Uab kV");
-      drawAnalogVoltmeter(ctx, 174, 92, 118, vis.telemetry.voltageKv, "Ubc kV");
-
-      // 电压切换旋钮
-      ctx.fillStyle = "#1E293B";
-      ctx.fillRect(324, 128, 44, 44);
-      ctx.strokeStyle = "#F8FAFC";
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(334, 150);
-      ctx.lineTo(358, 150);
-      ctx.stroke();
-      ctx.fillStyle = "#334155";
-      ctx.font = "700 13px 'Noto Sans SC', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("电压切换", 346, 190);
-
-      // 运行状态栏
-      ctx.fillStyle = "#0F1D2E";
-      ctx.fillRect(34, 232, 352, 48);
-      ctx.fillStyle = vis.cvdLive ? "#FCA5A5" : "#94A3B8";
-      ctx.font = "700 18px 'IBM Plex Sans', 'Noto Sans SC', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(vis.telemetry.voltageKv + " kV  |  " + vis.telemetry.statusLine, 210, 263);
-
-      drawCvdUnit(ctx, 34, 314, 114, 62, vis.cvdLive);
-    } else if (vis.panelTemplate === "pix_iso" || vis.panelTemplate === "pix_vsi_out") {
-      // ===== 母联隔离柜 (G07, G15) 与 VSI 出线切换柜 (BH02, BH03, BH05, BH06) =====
-      if (vis.panelTemplate === "pix_vsi_out") {
-        drawPilotLamp(ctx, 64, 114, 12, "#EF4444", isClosed, "合闸");
-        drawPilotLamp(ctx, 126, 114, 12, "#22C55E", isOpen, "分闸");
-        drawPilotLamp(ctx, 188, 114, 12, "#F8FAFC", vis.busLive, "电源");
-
-        // 旋钮与开关牌
-        ctx.fillStyle = "#1E293B";
-        ctx.fillRect(250, 96, 40, 40);
-        ctx.fillRect(310, 96, 40, 40);
-        if (vis.switchNumber) {
-          ctx.fillStyle = "#FFFFFF";
-          ctx.fillRect(248, 154, 104, 34);
-          ctx.strokeStyle = "#DC2626";
-          ctx.lineWidth = 2.5;
-          ctx.strokeRect(248, 154, 104, 34);
-          ctx.fillStyle = "#DC2626";
-          ctx.font = "700 18px 'Noto Sans SC', sans-serif";
-          ctx.textAlign = "center";
-          ctx.fillText(vis.switchNumber, 300, 177);
-        }
-      } else {
-        ctx.fillStyle = "#334155";
-        ctx.font = "700 22px 'Noto Sans SC', sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillText("母联隔离手车柜", 215, 134);
-      }
-
-      // 实时遥测状态框
-      ctx.fillStyle = "#0F1D2E";
-      ctx.fillRect(34, 214, 356, 56);
-      ctx.fillStyle = vis.telemetry.tone === "vsi" ? "#38BDF8" : vis.telemetry.tone === "live" ? "#FCA5A5" : "#86EFAC";
-      ctx.font = "700 18px 'IBM Plex Sans', 'Noto Sans SC', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(
-        vis.telemetry.voltageKv + " kV  " + vis.telemetry.freqHz + " Hz  |  " + vis.telemetry.statusLine,
-        212,
-        249
-      );
-
-      drawCvdUnit(ctx, 34, 314, 114, 62, vis.cvdLive);
+      ctx.fillText(vis.truck === "work" ? "手车: 工作位" : "手车: 试验位", fx + 83, fy + 132);
     } else {
-      // ===== 标准进线/馈线/母联/变频进线柜 (P3F60 左侧 + 3灯 + PM5560 + 旋钮 + 压板 + CVD9-Q) =====
-      drawRelayBox(ctx, 20, 82, 184, 168, vis.relayModel || "P3F60", vis.telemetry, false);
-
-      // 3只指示灯 + PM5560 数字电表
-      drawPilotLamp(ctx, 236, 102, 10, "#EF4444", isClosed, "合");
-      drawPilotLamp(ctx, 274, 102, 10, "#22C55E", isOpen, "分");
-      drawPilotLamp(ctx, 312, 102, 10, "#F8FAFC", vis.busLive, "储能");
-
-      ctx.fillStyle = "#1E293B";
-      ctx.fillRect(340, 82, 76, 58);
-      ctx.fillStyle = "#38BDF8";
-      ctx.font = "700 14px 'IBM Plex Sans', sans-serif";
+      ctx.fillStyle = "#1E242B";
+      ctx.fillRect(76, 82, 360, 96);
+      ctx.fillStyle = vis.truck === "work" ? "#FCA5A5" : "#FCD34D";
+      ctx.font = "700 32px 'Noto Sans SC', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(vis.telemetry.voltageKv + "kV", 378, 106);
-      ctx.fillStyle = "#FDE047";
-      ctx.fillText(vis.telemetry.currentA + "A", 378, 128);
+      ctx.fillText(vis.truck === "work" ? "工作位 · 已接入" : "试验位 · 已隔离", 256, 142);
+    }
+    ctx.restore();
+  }
 
-      // 旋钮 + 红色调度开关牌
-      ctx.fillStyle = "#1E293B";
-      ctx.fillRect(224, 154, 34, 34);
-      ctx.fillRect(270, 154, 34, 34);
-      if (vis.switchNumber) {
-        ctx.fillStyle = "#FFFFFF";
-        ctx.fillRect(318, 154, 98, 34);
-        ctx.strokeStyle = "#DC2626";
-        ctx.lineWidth = 2.5;
-        ctx.strokeRect(318, 154, 98, 34);
-        ctx.fillStyle = "#DC2626";
-        ctx.font = "700 18px 'Noto Sans SC', sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillText(vis.switchNumber, 367, 177);
-      }
+  /**
+   * 8. 高清绘制 10kV PIX 上部低压仪表室底板 (绘入合并前门画布顶区 768x640)，所有标牌/铭牌/模拟线与 3D 物理部件共用布局坐标
+   */
+  function paintPixUpperRegion(ctx, regionW, regionH, vis, layout) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, regionW, regionH);
+    ctx.clip();
+    ctx.scale(regionW / 1024, regionH / 854);
+    const w = 1024;
+    const h = 854;
+    const uW = 0.876;
+    const uH = 0.73;
 
-      // G10 专属三组铜连接片，最右侧明示 BZTLINK 压板！
-      if (vis.hasBztPlate) {
-        const bztOn = Boolean(vis.bztLink);
-        ctx.fillStyle = "#F8FAFC";
-        ctx.fillRect(218, 202, 200, 68);
-        ctx.strokeStyle = bztOn ? "#16A34A" : "#D97706";
-        ctx.lineWidth = 2.5;
-        ctx.strokeRect(218, 202, 200, 68);
+    function toPx(x3d) {
+      return ((x3d + uW / 2) / uW) * w;
+    }
+    function toPy(y3d) {
+      return ((2.295 - y3d) / uH) * h;
+    }
 
-        const pLabels = ["LP1", "LP2", "BZTLINK"];
-        for (let k = 0; k < 3; k++) {
-          const px = 232 + k * 60;
-          ctx.fillStyle = "#334155";
-          ctx.fillRect(px, 210, 44, 32);
-          ctx.fillStyle = k === 2 ? (bztOn ? "#22C55E" : "#F59E0B") : "#D97706";
-          if (k === 2 && !bztOn) {
-            ctx.fillRect(px + 6, 222, 32, 8); // 横向退出态
-          } else {
-            ctx.fillRect(px + 18, 212, 8, 28); // 竖向投用态
-          }
-          ctx.fillStyle = k === 2 ? "#0F1D2E" : "#475569";
-          ctx.font = "700 11px 'IBM Plex Sans', sans-serif";
-          ctx.textAlign = "center";
-          ctx.fillText(pLabels[k], px + 22, 258);
-        }
-        ctx.fillStyle = bztOn ? "#15803D" : "#B45309";
-        ctx.font = "700 12px 'Noto Sans SC', sans-serif";
-        ctx.textAlign = "right";
-        ctx.fillText(bztOn ? "备自投压板: 投用" : "备自投压板: 退出", 412, 286);
-      } else if (vis.specialSticker) {
-        // G04 / G12 实景黄底黑字警示贴条
-        ctx.fillStyle = "#FACC15";
-        ctx.fillRect(216, 204, 204, 42);
-        ctx.strokeStyle = "#111827";
-        ctx.lineWidth = 2;
-        ctx.strokeRect(216, 204, 204, 42);
+    // RAL 7035 哑光工业灰底漆
+    ctx.fillStyle = "#CFCFD0";
+    ctx.fillRect(0, 0, w, h);
+
+    // 微妙工业金属拉丝边框
+    ctx.strokeStyle = "#8C939B";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, w - 6, h - 6);
+
+    // ===== 顶眉：左侧 49% 浅灰底深红字 + 右侧 51% 施耐德深翡翠绿 #1E8242 PIX 标识 =====
+    const hdrH = 88;
+    ctx.fillStyle = "#E1E3E0";
+    ctx.fillRect(0, 0, w * 0.495, hdrH);
+    ctx.fillStyle = "#1E8242";
+    ctx.fillRect(w * 0.495, 0, w * 0.505, hdrH);
+
+    // 顶眉左：实景深红柜号 (e.g. 10kV  G01  进线柜)
+    ctx.fillStyle = "#9E1B24";
+    ctx.font = "700 36px 'Noto Sans SC', 'Microsoft YaHei', sans-serif";
+    ctx.textAlign = "left";
+    const hdrLeft = vis.topHeaderLeft || ("10kV  " + vis.code + "  " + vis.shortName);
+    ctx.fillText(hdrLeft, 24, 57, w * 0.46);
+
+    // 顶眉右：PIX + Schneider Electric
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 38px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("PIX", w * 0.535, 57);
+
+    ctx.textAlign = "right";
+    ctx.font = "700 22px 'IBM Plex Sans', sans-serif";
+    ctx.fillText("Schneider", w - 34, 42);
+    ctx.font = "600 18px 'IBM Plex Sans', sans-serif";
+    ctx.fillText("Electric", w - 34, 67);
+
+    // 顶眉分隔槽线
+    ctx.fillStyle = "#6E7680";
+    ctx.fillRect(0, hdrH, w, 4);
+
+    // ===== 指示灯下方白底黑字标牌 (CB CLOSE / CB OPEN / CB CHARGED) =====
+    layout.lamps.forEach(function (lp) {
+      const lx = toPx(lp.x);
+      const ly = toPy(lp.y) + 28;
+      ctx.fillStyle = "#F4F5F6";
+      ctx.fillRect(lx - 42, ly, 84, 21);
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(lx - 42, ly, 84, 21);
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "700 11px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(lp.label, lx, ly + 15, 78);
+    });
+
+    // ===== 电表旁黄色 DYMO 现场资产贴条 (置于电表下方左侧清晰可见，照片 1: G01 / 高压进线3; 照片 4: G03) =====
+    if (layout.meter && Array.isArray(vis.yellowDymoTags) && vis.yellowDymoTags.length > 0) {
+      const mx = toPx(layout.meter.x);
+      const my = toPy(layout.meter.y) + 64;
+      vis.yellowDymoTags.slice(0, 2).forEach(function (tag, idx) {
+        const tx = mx - 62 + idx * 64;
+        ctx.fillStyle = "#FDE047";
+        ctx.fillRect(tx, my, 60, 20);
+        ctx.strokeStyle = "#854D0E";
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(tx, my, 60, 20);
         ctx.fillStyle = "#111827";
         ctx.font = "700 12px 'Noto Sans SC', sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText("合闸前确认AH04、AH12", 318, 221);
-        ctx.fillText("接地刀在分位", 318, 238);
-      }
-
-      // 底部 CVD9-Q (进线柜 G01/G08/G22 实景上下双叠两台 CVD9-Q!)
-      if (vis.dualCvd) {
-        drawCvdUnit(ctx, 20, 260, 114, 54, vis.cvdLive);
-        drawCvdUnit(ctx, 20, 322, 114, 54, vis.cvdLive);
-      } else {
-        drawCvdUnit(ctx, 20, 314, 114, 62, vis.cvdLive);
-      }
-
-      // 绿色资产管理二维码贴纸
-      ctx.fillStyle = "#16A34A";
-      ctx.fillRect(150, 326, 44, 44);
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "700 11px 'Noto Sans SC', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("千里眼", 172, 352);
+        ctx.fillText(tag, tx + 30, my + 14.5, 56);
+      });
     }
 
-    // 底部边框线
-    ctx.strokeStyle = "#64748B";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(2, 2, w - 4, h - 4);
-  }
+    // ===== 旋钮与手枪开关底板铭牌 =====
+    function drawSquareEscutcheon(x3d, y3d, sizePx, topLeft, topCenter, topRight, bottomTag) {
+      const ex = toPx(x3d);
+      const ey = toPy(y3d);
+      ctx.fillStyle = "#F1F3F5";
+      ctx.fillRect(ex - sizePx / 2, ey - sizePx / 2, sizePx, sizePx);
+      ctx.strokeStyle = "#1E293B";
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(ex - sizePx / 2, ey - sizePx / 2, sizePx, sizePx);
 
-  function paintPixMiddleTopCanvas(canvas, vis) {
-    const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "700 11px 'IBM Plex Sans', sans-serif";
+      if (topLeft) {
+        ctx.textAlign = "left";
+        ctx.fillText(topLeft, ex - sizePx / 2 + 4, ey - sizePx / 2 + 13);
+      }
+      if (topCenter) {
+        ctx.textAlign = "center";
+        ctx.fillText(topCenter, ex, ey - sizePx / 2 + 13);
+      }
+      if (topRight) {
+        ctx.textAlign = "right";
+        ctx.fillText(topRight, ex + sizePx / 2 - 4, ey - sizePx / 2 + 13);
+      }
+      if (bottomTag) {
+        const bw = Math.max(sizePx + 14, 88);
+        ctx.fillStyle = "#F4F5F6";
+        ctx.fillRect(ex - bw / 2, ey + sizePx / 2 + 5, bw, 20);
+        ctx.strokeStyle = "#334155";
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(ex - bw / 2, ey + sizePx / 2 + 5, bw, 20);
+        ctx.fillStyle = "#0F172A";
+        ctx.font = "700 10.5px 'IBM Plex Sans', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(bottomTag, ex, ey + sizePx / 2 + 19, bw - 6);
+      }
+    }
 
-    // 浅灰外门边 + 标志性双色调深灰内嵌饰框 (#545960 外框, #73787E 内面板)
-    ctx.fillStyle = "#DCDEDB";
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = "#545960";
-    ctx.fillRect(22, 12, w - 44, h - 12);
-    ctx.fillStyle = "#73787E";
-    ctx.fillRect(34, 24, w - 68, h - 24);
+    if (layout.pistol) {
+      drawSquareEscutcheon(layout.pistol.x, layout.pistol.y, 70, "OPEN", "0", "CLOSE", null);
+      // 红色边框现场调度开关号牌 (601开关 / 801开关 / 802开关 / 604开关)
+      if (vis.switchNumber) {
+        const sx = toPx(layout.pistol.x);
+        const sy = toPy(layout.pistol.y) + 46;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(sx - 44, sy, 88, 26);
+        ctx.strokeStyle = "#DC2626";
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(sx - 44, sy, 88, 26);
+        ctx.fillStyle = "#C92A2A";
+        ctx.font = "700 16px 'Noto Sans SC', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(vis.switchNumber, sx, sy + 19);
+      }
+    }
 
-    // 左上角实景磁性状态挂牌: 绿「运行」 / 黄「备用」 / 蓝「维修」
-    const mp = vis.magneticPlacard || { text: "备用", color: "yellow" };
-    const mpBg =
-      mp.color === "green" ? "#16A34A" : mp.color === "blue" ? "#2563EB" : "#EAB308";
-    const mpFg = mp.color === "yellow" ? "#111827" : "#FFFFFF";
-    ctx.fillStyle = mpBg;
-    ctx.fillRect(46, 36, 94, 44);
-    ctx.strokeStyle = "#F8FAFC";
-    ctx.lineWidth = 2.5;
-    ctx.strokeRect(46, 36, 94, 44);
-    ctx.fillStyle = mpFg;
-    ctx.font = "700 24px 'Noto Sans SC', 'Microsoft YaHei', sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(mp.text, 93, 66);
+    if (layout.localRemote) {
+      drawSquareEscutcheon(layout.localRemote.x, layout.localRemote.y, 58, "LOC", null, "REM", "LOCAL/REMOTE");
+    }
 
-    // 中间白底铭牌
-    ctx.fillStyle = "#F8FAFC";
-    ctx.fillRect(156, 36, 200, 62);
-    ctx.strokeStyle = "#334155";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(156, 36, 200, 62);
-    ctx.fillStyle = "#0F1D2E";
-    ctx.font = "700 22px 'IBM Plex Sans', 'Noto Sans SC', sans-serif";
-    ctx.fillText(vis.headerText, 256, 63);
-    ctx.fillStyle = "#475569";
-    ctx.font = "600 14px 'Noto Sans SC', sans-serif";
-    ctx.fillText(vis.shortName.slice(0, 12), 256, 86);
+    if (layout.vsiDol) {
+      drawSquareEscutcheon(layout.vsiDol.x, layout.vsiDol.y, 58, "VSI", null, "DOL", "VSI / DOL");
+    }
 
-    // 右上角：正常为黄色 WARNING 标贴；G20/BH06 LOTO 退运态为红圈斜杠「禁止合闸」挂牌！
-    if (vis.lotoPadlocked) {
-      ctx.fillStyle = "#FFFFFF";
-      ctx.fillRect(370, 32, 96, 84);
-      ctx.strokeStyle = "#DC2626";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(370, 32, 96, 84);
+    if (layout.aptKnob) {
+      drawSquareEscutcheon(layout.aptKnob.x, layout.aptKnob.y, 68, "AB", "0/BC", "CA", "APT 电压切换");
+    }
 
-      ctx.beginPath();
-      ctx.arc(418, 60, 18, 0, Math.PI * 2);
-      ctx.strokeStyle = "#DC2626";
-      ctx.lineWidth = 5;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(405, 47);
-      ctx.lineTo(431, 73);
-      ctx.stroke();
+    if (layout.cbCloseBtn) {
+      const bx = toPx(layout.cbCloseBtn.x);
+      const by = toPy(layout.cbCloseBtn.y);
+      ctx.fillStyle = "#F4F5F6";
+      ctx.fillRect(bx - 52, by + 22, 104, 20);
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(bx - 52, by + 22, 104, 20);
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "700 10px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("CB CLOSE CONTROL", bx, by + 35, 98);
+    }
 
-      ctx.fillStyle = "#DC2626";
-      ctx.font = "700 16px 'Noto Sans SC', sans-serif";
-      ctx.fillText("禁止合闸", 418, 100);
-    } else {
+    // LIGHTING IN MV ROOM 柜内照明旋钮铭牌 (全站 28 面 PIX 柜标配!)
+    if (layout.mvLight) {
+      const lx = toPx(layout.mvLight.x);
+      const ly = toPy(layout.mvLight.y);
+      ctx.fillStyle = "#1E2227";
+      ctx.fillRect(lx - 30, ly - 28, 60, 56);
+      ctx.fillStyle = "#F8FAFC";
+      ctx.font = "700 10px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText("OFF", lx - 26, ly - 15);
+      ctx.textAlign = "right";
+      ctx.fillText("ON", lx + 26, ly - 15);
+
+      ctx.fillStyle = "#F4F5F6";
+      ctx.fillRect(lx - 66, ly + 32, 132, 20);
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(lx - 66, ly + 32, 132, 20);
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "700 10px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("LIGHTING IN MV ROOM", lx, ly + 46, 126);
+    }
+
+    // 铜质连接片压板下方标签 (PROTECTION TRIP / BZTLINK / BZT OPEN/CLOSE / KEEP STOPPING...)
+    layout.testLinks.forEach(function (lk) {
+      const kx = toPx(lk.x);
+      const ky = toPy(lk.y) + 36;
+      const bw = lk.interactive ? 88 : 80;
+      ctx.fillStyle = lk.interactive ? "#FEF3C7" : "#F4F5F6";
+      ctx.fillRect(kx - bw / 2, ky, bw, 20);
+      ctx.strokeStyle = lk.interactive ? "#B45309" : "#334155";
+      ctx.lineWidth = lk.interactive ? 2 : 1.3;
+      ctx.strokeRect(kx - bw / 2, ky, bw, 20);
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "700 9.5px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(lk.label, kx, ky + 13.5, bw - 6);
+    });
+
+    // G04 / G12 实景黄底黑字联锁提示贴条 (照片 5)
+    if (vis.specialSticker) {
+      const sx = toPx(0.095);
+      const sy = toPy(1.755);
       ctx.fillStyle = "#FACC15";
-      ctx.fillRect(374, 38, 90, 56);
+      ctx.fillRect(sx - 102, sy - 16, 204, 34);
       ctx.strokeStyle = "#111827";
       ctx.lineWidth = 2;
-      ctx.strokeRect(374, 38, 90, 56);
+      ctx.strokeRect(sx - 102, sy - 16, 204, 34);
       ctx.fillStyle = "#111827";
-      ctx.font = "700 13px 'IBM Plex Sans', sans-serif";
-      ctx.fillText("WARNING", 419, 58);
       ctx.font = "700 13px 'Noto Sans SC', sans-serif";
-      ctx.fillText("带电高压", 419, 80);
+      ctx.textAlign = "center";
+      ctx.fillText("合闸前确认AH04 AH12接地刀在分位", sx, sy + 5, 194);
     }
 
-    // 观察窗上方实时位置文字条
-    ctx.fillStyle = "#1E293B";
-    ctx.fillRect(96, 128, 320, 36);
-    ctx.fillStyle =
-      vis.breaker === "closed" ? "#FCA5A5" : vis.truck === "test" ? "#FCD34D" : "#86EFAC";
-    ctx.font = "700 18px 'Noto Sans SC', sans-serif";
-    ctx.fillText(vis.stateBadgeText, 256, 152);
+    // 双叠 CVD9-Q 上下方英语小铭牌 (照片 1: OUTGOING SIDE INDICATOR / INCOMING SIDE INDICATOR)
+    layout.cvdUnits.forEach(function (u) {
+      if (!u.tag) return;
+      const cx = toPx(u.x);
+      const cy = toPy(u.y) - 42;
+      ctx.fillStyle = "#F4F5F6";
+      ctx.fillRect(cx - 76, cy, 152, 16);
+      ctx.strokeStyle = "#475569";
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(cx - 76, cy, 152, 16);
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "700 9px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(u.tag, cx, cy + 11.5, 146);
+    });
+
+    // 左下角绿色「千里眼资产管理系统」QR 贴纸 (照片 1/3/4/5)
+    const qx = toPx(layout.qrPos.x);
+    const qy = toPy(layout.qrPos.y);
+    ctx.fillStyle = "#19964D";
+    drawRoundedRectPath(ctx, qx - 42, qy - 26, 84, 50, 5);
+    ctx.fill();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(qx - 36, qy - 20, 32, 32);
+    ctx.fillStyle = "#0F172A";
+    for (let r = 0; r < 5; r++) {
+      for (let c = 0; c < 5; c++) {
+        if ((r + c) % 2 === 0 || (r < 2 && c < 2)) {
+          ctx.fillRect(qx - 34 + c * 5.5, qy - 18 + r * 5.5, 4.5, 4.5);
+        }
+      }
+    }
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 10px 'Noto Sans SC', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("千里眼", qx + 2, qy - 6);
+    ctx.font = "600 8px 'Noto Sans SC', sans-serif";
+    ctx.fillText("资产管理", qx + 2, qy + 8);
+
+    // ===== 右侧暗红棕 #6E1B20 实景一次系统模拟线条 (置于 3D 发光信号灯箱背后!) =====
+    const mx = toPx(layout.semaphores.x);
+    const topBusY = toPy(2.14);
+    const truckY = toPy(layout.semaphores.truckY);
+    const brkY = layout.semaphores.breakerY ? toPy(layout.semaphores.breakerY) : truckY + 180;
+    const earthY = layout.semaphores.earthY ? toPy(layout.semaphores.earthY) : brkY + 180;
+
+    if (layout.tpl !== "pix_motor") {
+      ctx.save();
+      ctx.strokeStyle = "#6E1B20";
+      ctx.fillStyle = "#6E1B20";
+      ctx.lineWidth = 10;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      // 顶部水平母线段
+      ctx.beginPath();
+      ctx.moveTo(mx - 64, topBusY);
+      ctx.lineTo(mx + 64, topBusY);
+      ctx.stroke();
+
+      // 垂干线
+      const bottomEndY = layout.tpl === "pix_iso" ? truckY + 120 : layout.tpl === "pix_pt" ? truckY + 260 : earthY + 120;
+      ctx.beginPath();
+      ctx.moveTo(mx, topBusY);
+      ctx.lineTo(mx, Math.min(h - 32, bottomEndY));
+      ctx.stroke();
+
+      if (layout.tpl === "pix_pt") {
+        // PT 3 圆互感器 + 熔断器 + 避雷器 + 接地符号 (照片 3)
+        ctx.lineWidth = 5;
+        ctx.strokeRect(mx - 10, truckY + 62, 20, 44);
+        [
+          [mx - 16, truckY + 146],
+          [mx + 16, truckY + 146],
+          [mx, truckY + 174]
+        ].forEach(function (ptc) {
+          ctx.beginPath();
+          ctx.arc(ptc[0], ptc[1], 18, 0, Math.PI * 2);
+          ctx.stroke();
+        });
+        ctx.beginPath();
+        ctx.moveTo(mx, truckY + 192);
+        ctx.lineTo(mx, truckY + 224);
+        ctx.moveTo(mx - 20, truckY + 224);
+        ctx.lineTo(mx + 20, truckY + 224);
+        ctx.moveTo(mx - 13, truckY + 234);
+        ctx.lineTo(mx + 13, truckY + 234);
+        ctx.moveTo(mx - 6, truckY + 244);
+        ctx.lineTo(mx + 6, truckY + 244);
+        ctx.stroke();
+      } else if (layout.tpl === "pix_iso" || vis.cabId === "G10" || vis.cabId === "G16") {
+        // 母联 / 隔离：向上连接母线桥圆点标记 (照片 7/8)
+        ctx.beginPath();
+        ctx.arc(mx, topBusY, 12, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // 进线向上箭头 / 出线馈线电缆箭头 + 避雷器支路 (照片 1 & 5)
+        const arrowY = Math.min(h - 38, earthY + 95);
+        ctx.beginPath();
+        if (vis.dualCvd) {
+          ctx.moveTo(mx, arrowY - 18);
+          ctx.lineTo(mx - 14, arrowY + 6);
+          ctx.lineTo(mx + 14, arrowY + 6);
+        } else {
+          ctx.moveTo(mx, arrowY + 16);
+          ctx.lineTo(mx - 14, arrowY - 8);
+          ctx.lineTo(mx + 14, arrowY - 8);
+        }
+        ctx.closePath();
+        ctx.fill();
+
+        // 侧边避雷器与接地支路
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(mx, brkY + 75);
+        ctx.lineTo(mx - 36, brkY + 75);
+        ctx.lineTo(mx - 36, brkY + 128);
+        ctx.stroke();
+        ctx.strokeRect(mx - 44, brkY + 88, 16, 28);
+        ctx.beginPath();
+        ctx.moveTo(mx - 48, brkY + 128);
+        ctx.lineTo(mx - 24, brkY + 128);
+        ctx.moveTo(mx - 43, brkY + 135);
+        ctx.lineTo(mx - 29, brkY + 135);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // ===== 直接将凸起 3D 仪表 (P3F60/P343、PM5560/PM4633、双指针表、CD40-3、CVD9-Q) 绘入对应子贴图区 =====
+    const scCanvas = getSharedCabinetAssets().scratchCanvases;
+    function blitSubPanel(srcCanvas, x3d, y3d, rw, rh) {
+      const x0 = toPx(x3d - rw / 2);
+      const y0 = toPy(y3d + rh / 2);
+      const pw = (rw / uW) * w;
+      const ph = (rh / uH) * h;
+      ctx.drawImage(srcCanvas, x0, y0, pw, ph);
+    }
+
+    if (layout.relay) {
+      paintRelayFaceCanvas(scCanvas.relay, vis, layout.relay.isP343);
+      blitSubPanel(scCanvas.relay, layout.relay.x, layout.relay.y, layout.relay.w, layout.relay.h);
+    }
+    if (layout.meter) {
+      paintMeterFaceCanvas(scCanvas.meter, vis, layout.meter.model);
+      blitSubPanel(scCanvas.meter, layout.meter.x, layout.meter.y, layout.meter.w, layout.meter.h);
+    }
+    if (layout.analogMeters.length > 0) {
+      const tel = vis.telemetry || {};
+      layout.analogMeters.forEach(function (am) {
+        const val = am.id === "kv" ? tel.ptPrimaryKv || tel.voltageKv || 0 : tel.ptResidualV || 0;
+        paintAnalogMeterCanvas(scCanvas.meter, val, am.maxVal, am.unit);
+        blitSubPanel(scCanvas.meter, am.x, am.y, am.w, am.h);
+      });
+    }
+    if (layout.cd40) {
+      paintCd40FaceCanvas(scCanvas.cd40, vis.envSensor);
+      blitSubPanel(scCanvas.cd40, layout.cd40.x, layout.cd40.y, layout.cd40.w, layout.cd40.h);
+    }
+    if (layout.cvdUnits.length > 0) {
+      const cvdData = Array.isArray(vis.cvdUnits) && vis.cvdUnits.length > 0
+        ? vis.cvdUnits
+        : [{ id: "cvd_main", live: Boolean(vis.cvdLive) }];
+      layout.cvdUnits.forEach(function (cu, idx) {
+        paintCvdFaceCanvas(scCanvas.cvd, cvdData[idx] || cvdData[0]);
+        blitSubPanel(scCanvas.cvd, cu.x, cu.y, cu.w, cu.h);
+      });
+    }
+
+    ctx.restore();
   }
 
-  function paintPixMiddleBottomCanvas(canvas, vis) {
+  /**
+   * 9B. 合并绘制 PIX 中门完整一体高清贴图 (768x728 -> 逻辑 1024x970)，1 张贴图 + 1 个 Draw Call 无缝环绕玻璃观察窗！
+   */
+  function paintPixMiddleDoorCanvas(canvas, vis) {
     const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
+    ctx.save();
+    ctx.scale(canvas.width / 1024, canvas.height / 970);
+    const w = 1024;
+    const h = 970;
+    const topH = 393; // y: 0.50..0.84
+    const botY = 693; // y: 0.24..0.50 为玻璃窗及左右双色立柱，y: 0..0.24 为底框
 
-    ctx.fillStyle = "#DCDEDB";
+    ctx.fillStyle = "#CFCFD0";
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = "#545960";
-    ctx.fillRect(22, 0, w - 44, h - 12);
-    ctx.fillStyle = "#73787E";
-    ctx.fillRect(34, 0, w - 68, h - 22);
 
-    // 摇把插孔与黑色滑盖 + 上下推进箭头
-    ctx.fillStyle = "#1E293B";
-    ctx.fillRect(222, 26, 68, 56);
-    ctx.strokeStyle = "#CBD5E1";
+    // 1. 极左金属银铭牌 + 绿色椭圆 FQC Release 标贴
+    const rp = vis.ratingPlate || { spec: "PIX 12kV 1250A 31.5kA", date: "2025.06" };
+    ctx.fillStyle = "#D4D8DC";
+    ctx.fillRect(16, 16, 86, 98);
+    ctx.strokeStyle = "#475569";
     ctx.lineWidth = 2;
-    ctx.strokeRect(222, 26, 68, 56);
-    ctx.beginPath();
-    ctx.arc(256, 54, 15, 0, Math.PI * 2);
+    ctx.strokeRect(16, 16, 86, 98);
+    ctx.fillStyle = "#1E8242";
+    ctx.fillRect(18, 18, 82, 16);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 10px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Schneider", 59, 30);
     ctx.fillStyle = "#0F172A";
+    ctx.font = "700 9px 'IBM Plex Sans', sans-serif";
+    ctx.fillText("PIX 12kV", 59, 49);
+    ctx.fillText("31.5kA / 4s", 59, 64);
+    ctx.fillText("LSC2B IP4X", 59, 79);
+    ctx.fillText(rp.date || "2025.06", 59, 96);
+
+    ctx.beginPath();
+    ctx.ellipse(59, 134, 34, 14, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "#16A34A";
+    ctx.fill();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "700 10px 'IBM Plex Sans', sans-serif";
+    ctx.fillText("FQC Release", 59, 138);
+
+    // 2. 竖排磁性运行 / 备用 / 维修挂牌
+    const mp = vis.magneticPlacard || { text: "备用", color: "yellow" };
+    const mpBg =
+      mp.color === "green" ? "#009944" : mp.color === "blue" ? "#1D6FE2" : "#FDE047";
+    const mpFg = mp.color === "yellow" ? "#111827" : "#FFFFFF";
+    ctx.fillStyle = mpBg;
+    drawRoundedRectPath(ctx, 118, 16, 78, 146, 5);
+    ctx.fill();
+    ctx.strokeStyle = "#F8FAFC";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = mpFg;
+    ctx.font = "700 44px 'Noto Sans SC', 'Microsoft YaHei', sans-serif";
+    ctx.textAlign = "center";
+    const chars = String(mp.text || "备用").split("");
+    ctx.fillText(chars[0] || "备", 157, 74);
+    ctx.fillText(chars[1] || "用", 157, 138);
+
+    // 3. 中间白底两行柜号铭牌
+    const np = vis.middleNameplate || { line1: vis.drawingCode || vis.code, line2: vis.shortName || "" };
+    ctx.fillStyle = "#F8FAFC";
+    ctx.fillRect(240, 26, 420, 124);
+    ctx.strokeStyle = "#64748B";
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(240, 26, 420, 124);
+    ctx.fillStyle = "#0F1D2E";
+    ctx.font = "700 40px 'IBM Plex Sans', 'Noto Sans SC', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(np.line1, 450, 78, 390);
+    ctx.font = "700 32px 'Noto Sans SC', 'Microsoft YaHei', sans-serif";
+    ctx.fillStyle = "#1E293B";
+    ctx.fillText(np.line2, 450, 128, 390);
+
+    // 4. 右侧黄色安全警示牌 (或 G20/BH06 红圈禁止合闸)
+    if (vis.lotoPadlocked) {
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(712, 16, 206, 148);
+      ctx.strokeStyle = "#DC2626";
+      ctx.lineWidth = 5;
+      ctx.strokeRect(712, 16, 206, 148);
+      ctx.beginPath();
+      ctx.arc(815, 68, 32, 0, Math.PI * 2);
+      ctx.strokeStyle = "#DC2626";
+      ctx.lineWidth = 9;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(792, 45);
+      ctx.lineTo(838, 91);
+      ctx.stroke();
+      ctx.fillStyle = "#DC2626";
+      ctx.font = "700 28px 'Noto Sans SC', sans-serif";
+      ctx.fillText("禁止合闸", 815, 138);
+      ctx.font = "700 13px 'IBM Plex Sans', sans-serif";
+      ctx.fillText("DO NOT OPERATE · LOTO", 815, 156);
+    } else {
+      const cardsArr = Array.isArray(vis.yellowSafetyCards)
+        ? vis.yellowSafetyCards
+        : vis.hasBreaker
+        ? ["WARNING", "CAUTION", "Operating Conditions of the VCB"]
+        : ["WARNING", "CAUTION"];
+      const cardCount = Math.min(3, Math.max(2, cardsArr.length));
+      const cardSub = ["高压危险 · 严禁带负荷拉合", "操作前核对五防联锁位置", "断路器分闸且储能就绪"];
+      const cardH = cardCount === 3 ? 46 : 68;
+      for (let c = 0; c < cardCount; c++) {
+        const cy = 14 + c * (cardH + 5);
+        const titleStr = String(cardsArr[c] || (c === 0 ? "WARNING" : c === 1 ? "CAUTION" : "VCB CONDITIONS"));
+        ctx.fillStyle = "#FACC15";
+        ctx.fillRect(706, cy, 224, cardH);
+        ctx.strokeStyle = "#111827";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(706, cy, 224, cardH);
+        ctx.fillStyle = "#111827";
+        ctx.fillRect(706, cy, 224, 17);
+        ctx.fillStyle = "#FACC15";
+        ctx.font = "700 10.5px 'IBM Plex Sans', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(titleStr, 818, cy + 12.5, 214);
+        ctx.fillStyle = "#111827";
+        ctx.font = "700 12px 'Noto Sans SC', sans-serif";
+        ctx.fillText(cardSub[c], 818, cy + cardH - 10, 212);
+      }
+    }
+
+    // 5. 完整无缝施耐德 PIX 标志性双色锤纹饰框 (#525860 外框 + #8B9095 内圆角面板)
+    ctx.fillStyle = "#525860";
+    drawRoundedRectPath(ctx, 48, 192, w - 96, h - 224, 24);
     ctx.fill();
 
-    ctx.fillStyle = "#F8FAFC";
-    ctx.font = "700 14px 'Noto Sans SC', sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("摇入工作位 ↑", 142, 50);
-    ctx.fillText("摇出试验位 ↓", 142, 74);
+    ctx.fillStyle = "#F1F5F9";
+    ctx.font = "700 22px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText("Schneider Electric", w - 76, 228);
 
-    // 2选1措施锁铭牌区 (G04 / G12)
+    ctx.fillStyle = "#8B9095";
+    drawRoundedRectPath(ctx, 96, 240, w - 192, h - 384, 20);
+    ctx.fill();
+
+    // 左下白色 PIX 标识
+    ctx.fillStyle = "#F8FAFC";
+    ctx.font = "700 38px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("PIX", 78, h - 54);
+
+    // 6. 机械应急分闸柱塞丝印 (精确对齐 doorLocalPos x=0.665, y=0.555)
+    if (vis.hasBreaker) {
+      const px = (0.665 / 0.886) * w;
+      const py = ((0.84 - 0.555) / 0.84) * h;
+      ctx.strokeStyle = "#F8FAFC";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(px - 58, py - 12);
+      ctx.lineTo(px - 36, py + 12);
+      ctx.stroke();
+      ctx.fillStyle = "#F8FAFC";
+      ctx.font = "700 22px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("*", px - 36, py - 2);
+      ctx.beginPath();
+      ctx.arc(px, py + 38, 11, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 7. 底部摇孔 O/I / ∧↑ / ︽ 丝印 (精确对齐 truck 热点 y=0.12)
+    const crankDoorX = vis.hasTwoOfOneLock ? 0.381 : 0.443;
+    const cx = (crankDoorX / 0.886) * w;
+    const cy = ((0.84 - 0.12) / 0.84) * h;
+
+    ctx.strokeStyle = "#F8FAFC";
+    ctx.fillStyle = "#F8FAFC";
+    ctx.lineWidth = 3;
+    ctx.font = "700 22px 'IBM Plex Sans', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("O", cx - 54, cy - 54);
+    ctx.fillText("I", cx + 54, cy - 54);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 56, -Math.PI * 0.72, -Math.PI * 0.56);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 56, -Math.PI * 0.44, -Math.PI * 0.28);
+    ctx.stroke();
+
+    ctx.font = "700 26px 'Noto Sans SC', sans-serif";
+    ctx.fillText("∧↑", cx - 96, cy + 16);
+    ctx.fillText("︽", cx + 96, cy + 16);
+
     if (vis.hasTwoOfOneLock) {
-      const unlocked = vis.keyPresent;
+      const kx = (0.656 / 0.886) * w;
+      const unlocked = Boolean(vis.keyPresent);
       ctx.fillStyle = unlocked ? "#DCFCE7" : "#FEF3C7";
-      ctx.fillRect(310, 22, 156, 74);
+      drawRoundedRectPath(ctx, kx - 96, botY + 18, 192, 62, 8);
+      ctx.fill();
       ctx.strokeStyle = unlocked ? "#16A34A" : "#D97706";
       ctx.lineWidth = 3;
-      ctx.strokeRect(310, 22, 156, 74);
+      ctx.stroke();
       ctx.fillStyle = unlocked ? "#14532D" : "#92400E";
-      ctx.font = "700 15px 'Noto Sans SC', sans-serif";
-      ctx.fillText("2选1 措施锁", 388, 46);
-      ctx.font = "700 13px 'Noto Sans SC', sans-serif";
-      ctx.fillText(unlocked ? "钥匙在位 · 已解锁" : "程序闭锁 · 需插匙", 388, 72);
+      ctx.font = "700 20px 'Noto Sans SC', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("2选1 措施锁", kx, botY + 46);
+      ctx.font = "700 16px 'Noto Sans SC', sans-serif";
+      ctx.fillText(unlocked ? "钥匙在位 · 已解锁" : "程序闭锁 · 需插匙", kx, botY + 70);
     } else if (vis.lockTagText) {
       ctx.fillStyle = "#FEE2E2";
-      ctx.fillRect(306, 24, 160, 62);
+      ctx.fillRect(w - 310, botY + 26, 224, 52);
       ctx.strokeStyle = "#DC2626";
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(306, 24, 160, 62);
+      ctx.lineWidth = 3;
+      ctx.strokeRect(w - 310, botY + 26, 224, 52);
       ctx.fillStyle = "#991B1B";
-      ctx.font = "700 13px 'Noto Sans SC', sans-serif";
-      ctx.fillText(vis.lockTagText.slice(0, 12), 386, 60);
+      ctx.font = "700 20px 'Noto Sans SC', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(vis.lockTagText.slice(0, 12), w - 198, botY + 60);
     }
+
+    // 防止 topH 未使用警告
+    void topH;
+    ctx.restore();
   }
 
-  function paintPixLowerCanvas(canvas, vis) {
-    const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
-
-    ctx.fillStyle = "#DCDEDB";
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = "#94A3B8";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(4, 4, w - 8, h - 8);
-
-    // 水平电缆室观察窗 (内部红白相间防触电警示挡板)
-    ctx.fillStyle = "#1E293B";
-    ctx.fillRect(46, 30, 310, 68);
+  /**
+   * 10. 高清绘制下部电缆室面板 (绘入合并前门画布底区 y=644..900, 768x256)
+   */
+  function paintPixLowerRegion(ctx, offsetY, regionW, regionH, vis) {
     ctx.save();
+    ctx.translate(0, offsetY);
     ctx.beginPath();
-    ctx.rect(54, 38, 294, 52);
+    ctx.rect(0, 0, regionW, regionH);
     ctx.clip();
-    ctx.fillStyle = "#2A323D";
-    ctx.fillRect(54, 38, 294, 52);
+    ctx.scale(regionW / 1024, regionH / 512);
+    const w = 1024;
+    const h = 512;
+
+    ctx.fillStyle = "#CFCFD0";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "#8C939B";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, w - 6, h - 6);
+
+    // 水平电缆室防爆观察窗 (内部红白斜纹绝缘防触电挡板)
+    ctx.fillStyle = "#1B1E21";
+    drawRoundedRectPath(ctx, 72, 46, 560, 128, 12);
+    ctx.fill();
+
+    ctx.save();
+    drawRoundedRectPath(ctx, 88, 60, 528, 100, 6);
+    ctx.clip();
+    ctx.fillStyle = "#222933";
+    ctx.fillRect(88, 60, 528, 100);
+    // 斜纹红白安全护栏
     ctx.fillStyle = "#DC2626";
-    ctx.fillRect(54, 62, 294, 14);
+    ctx.fillRect(88, 102, 528, 28);
     ctx.fillStyle = "#F8FAFC";
-    for (let sx = 64; sx < 350; sx += 28) {
-      ctx.fillRect(sx, 62, 14, 14);
+    for (let sx = 72; sx < 640; sx += 44) {
+      ctx.beginPath();
+      ctx.moveTo(sx, 130);
+      ctx.lineTo(sx + 20, 130);
+      ctx.lineTo(sx + 32, 102);
+      ctx.lineTo(sx + 12, 102);
+      ctx.closePath();
+      ctx.fill();
     }
     ctx.restore();
 
-    // 红边回路信息卡片
+    // 左下红边现场设备规格卡片
     ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(46, 120, 260, 82);
-    ctx.strokeStyle = "#DC2626";
-    ctx.lineWidth = 2.5;
-    ctx.strokeRect(46, 120, 260, 82);
+    ctx.fillRect(72, 218, 496, 178);
+    ctx.strokeStyle = "#C92A2A";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(72, 218, 496, 178);
     ctx.fillStyle = "#0F1D2E";
-    ctx.font = "700 18px 'Noto Sans SC', sans-serif";
+    ctx.font = "700 32px 'IBM Plex Sans', 'Noto Sans SC', sans-serif";
     ctx.textAlign = "left";
-    ctx.fillText(vis.headerText, 60, 148);
+    ctx.fillText(vis.headerText, 98, 268);
+    ctx.fillStyle = "#334155";
+    ctx.font = "600 22px 'IBM Plex Sans', 'Noto Sans SC', sans-serif";
+    ctx.fillText((vis.switchModel || "HVX 12-31").slice(0, 26), 98, 316);
     ctx.fillStyle = "#475569";
-    ctx.font = "600 14px 'Noto Sans SC', sans-serif";
-    ctx.fillText(vis.switchModel.slice(0, 24), 60, 174);
-    ctx.fillText("馈线: " + vis.shortName.slice(0, 14), 60, 194);
+    ctx.fillText("回路: " + (vis.shortName || "").slice(0, 16), 98, 360);
 
-    // 接地刀操作轴位 (仅 hasEarth === true 柜型绘制)
+    // 右下 ESW-1208 接地刀操作轴位刻度盘 (精确对齐 hotspot x=+0.2658, y=0.2520)
     if (vis.hasEarth) {
+      const ex = ((0.2658 + 0.438) / 0.876) * w;
+      const ey = ((0.715 - 0.252) / 0.71) * h;
       const eClosed = vis.earth === "closed";
-      ctx.fillStyle = eClosed ? "#FEF3C7" : "#E2E8F0";
-      ctx.fillRect(344, 114, 134, 96);
+
+      ctx.fillStyle = eClosed ? "#FEF3C7" : "#E5E7EB";
+      drawRoundedRectPath(ctx, ex - 108, ey - 102, 216, 206, 10);
+      ctx.fill();
       ctx.strokeStyle = eClosed ? "#D97706" : "#475569";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(344, 114, 134, 96);
-      ctx.fillStyle = eClosed ? "#B45309" : "#1E293B";
-      ctx.font = "700 15px 'Noto Sans SC', sans-serif";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      ctx.fillStyle = "#1E293B";
+      ctx.font = "700 22px 'IBM Plex Sans', 'Noto Sans SC', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("接地刀 ESW", 411, 140);
+      ctx.fillText("ESW-1208 接地刀", ex, ey - 68);
+
+      // 接地符号 ⏚ + 开关状态标签
+      ctx.strokeStyle = eClosed ? "#DC2626" : "#15803D";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(ex - 72, ey - 24);
+      ctx.lineTo(ex - 72, ey - 4);
+      ctx.moveTo(ex - 88, ey - 4);
+      ctx.lineTo(ex - 56, ey - 4);
+      ctx.moveTo(ex - 82, ey + 4);
+      ctx.lineTo(ex - 62, ey + 4);
+      ctx.moveTo(ex - 76, ey + 12);
+      ctx.lineTo(ex - 68, ey + 12);
+      ctx.stroke();
+
       ctx.fillStyle = eClosed ? "#DC2626" : "#15803D";
-      ctx.font = "700 18px 'Noto Sans SC', sans-serif";
-      ctx.fillText(eClosed ? "合位 (接地)" : "分位", 411, 192);
-    } else if (vis.hasGroundWire && vis.groundWire) {
-      ctx.fillStyle = "#FEF3C7";
-      ctx.fillRect(334, 114, 146, 88);
-      ctx.strokeStyle = "#D97706";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(334, 114, 146, 88);
-      ctx.fillStyle = "#92400E";
-      ctx.font = "700 16px 'Noto Sans SC', sans-serif";
+      ctx.font = "700 28px 'Noto Sans SC', sans-serif";
+      ctx.fillText(eClosed ? "合位 (已接地)" : "分位 (安全)", ex, ey + 82);
+    } else if (vis.hasGroundWire) {
+      const gx = ((0.2215 + 0.438) / 0.876) * w;
+      const gy = ((0.715 - 0.2448) / 0.71) * h;
+      const gw = Boolean(vis.groundWire);
+      ctx.fillStyle = gw ? "#FEF3C7" : "#E5E7EB";
+      drawRoundedRectPath(ctx, gx - 114, gy - 84, 228, 168, 10);
+      ctx.fill();
+      ctx.strokeStyle = gw ? "#D97706" : "#64748B";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.fillStyle = gw ? "#92400E" : "#334155";
+      ctx.font = "700 24px 'Noto Sans SC', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("已挂临时接地线", 407, 164);
+      ctx.fillText("临时高压接地线", gx, gy - 26);
+      ctx.fillStyle = gw ? "#DC2626" : "#475569";
+      ctx.font = "700 26px 'Noto Sans SC', sans-serif";
+      ctx.fillText(gw ? "已挂设接地线" : "未挂设", gx, gy + 36);
     }
+    ctx.restore();
+  }
+
+  /**
+   * 11. 合并绘制整柜固定前门 (上部低压室 + 凸起仪器面 + 下部电缆室) 至单张 768x900 画布
+   */
+  function paintCabinetFrontCanvas(canvas, vis, layout) {
+    const ctx = canvas.getContext("2d");
+    paintPixUpperRegion(ctx, canvas.width, 640, vis, layout);
+    ctx.fillStyle = "#5A616A";
+    ctx.fillRect(0, 640, canvas.width, 4);
+    paintPixLowerRegion(ctx, 644, canvas.width, 256, vis);
   }
 
   // ==================== 三维场景核心控制器 ====================
@@ -1347,11 +2704,22 @@
     placements: [],
     cabinetRecords: {},
     interactableMeshes: [],
+    cabinetHitProxies: {},
+    cabinetHotspotProxies: {},
+    _nearHitList: [],
+    _nearHsList: [],
+    proxyRoot: null,
+    hoverOutlineMesh: null,
+    hoverOutlineMat: null,
+    hoverOutlineEdgeMat: null,
     hotspotMeshes: [],
     hotspotRecords: {},
     walkableMeshes: [],
     vfdHmiUpdaters: [],
     busBridgeIndicators: {},
+    dynInst: null,
+    pooledMvPointLight: null,
+    activeLightCount: 2,
 
     targetBeacon: null,
     selectionRing: null,
@@ -1360,6 +2728,7 @@
     floorHoverMarker: null,
 
     snapshot: null,
+    snapshotRev: 0,
     lastViewMode: "2d",
     aimedCabId: null,
     aimedHotspot: null,
@@ -1367,6 +2736,22 @@
     hoveredHotspotKey: null,
     toastTimer: null,
     expanded: false,
+
+    // 第一视角手持实时一次图状态
+    blueprint: {
+      open: false,
+      zoomed: false,
+      playerCabId: null,
+      lastRenderSig: ""
+    },
+
+    // 性能统计与射线节流状态
+    perf: {
+      lastFrameMs: 0,
+      textureRedraws: 0,
+      lastRaycastMs: 0,
+      lastRaySig: ""
+    },
 
     // 第一视角状态与丝滑阻尼视角/惯性速度
     playerPos: { x: 0, y: 1.65, z: 12.6 },
@@ -1428,6 +2813,14 @@
       fallbackBtn: document.getElementById("room-fallback-2d-btn"),
       fullscreenBtn: document.getElementById("room-fullscreen-btn"),
       exitFsBtn: document.getElementById("room-exit-fs-btn"),
+      blueprintBtn: document.getElementById("room-blueprint-btn"),
+      mobileBpBtn: document.getElementById("room-mobile-bp-btn"),
+      handBlueprint: document.getElementById("room-hand-blueprint"),
+      bpLocBadge: document.getElementById("room-bp-loc-badge"),
+      bpZoomBtn: document.getElementById("room-bp-zoom-btn"),
+      bpCloseBtn: document.getElementById("room-bp-close-btn"),
+      bpPaper: document.getElementById("room-bp-paper"),
+      handSldSvg: document.getElementById("room-hand-sld-svg"),
       pointerLockBtn: document.getElementById("room-pointer-lock-btn"),
       resetViewBtn: document.getElementById("room-reset-view-btn"),
       crosshair: document.getElementById("room-crosshair"),
@@ -1444,7 +2837,9 @@
 
   // ==================== 建筑空间与实景陈设搭建 ====================
 
-  function buildHallArchitecture(scene, cfg) {
+  function buildHallArchitecture(scene, cfg, batcher) {
+    const assets = getSharedCabinetAssets();
+    const sc = getScratch();
     const wallTex = createWallDadoTexture();
     const floorTex = createEpoxyFloorTexture();
     const yellowMat = new THREE.MeshBasicMaterial({ color: 0xeab308 });
@@ -1473,18 +2868,11 @@
     scene.add(mainFloor);
     sceneApp.walkableMeshes.push(mainFloor);
 
-    // 2. 地面明黄色直线巡检通道边线 (#EAB308)
-    function addFloorLine(x, z, w, d) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), yellowMat);
-      m.rotation.x = -Math.PI / 2;
-      m.position.set(x, 0.004, z);
-      scene.add(m);
-    }
+    // 2. 地面明黄色直线巡检通道边线 (合批至 static_basic_box)
     const lineLenMain = Math.max(4, hallD - 2.6);
-    addFloorLine(-0.42, hallCz, 0.07, lineLenMain);
-    addFloorLine(0.32, hallCz, 0.07, lineLenMain);
-    // 左排背侧巡检通道黄线
-    addFloorLine(-3.75, hallCz + 0.3, 0.07, Math.max(4, hallD - 4.4));
+    batcher.add("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, composeBoxMatrix(sc.m4, -0.42, 0.004, hallCz, 0.07, 0.002, lineLenMain), 0xeab308);
+    batcher.add("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, composeBoxMatrix(sc.m4, 0.32, 0.004, hallCz, 0.07, 0.002, lineLenMain), 0xeab308);
+    batcher.add("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, composeBoxMatrix(sc.m4, -3.75, 0.004, hallCz + 0.3, 0.07, 0.002, Math.max(4, hallD - 4.4)), 0xeab308);
 
     // 3. 封闭矩形四周围护墙体 (跳过 invisibleCollider)
     (cfg.walls || []).forEach(function (w) {
@@ -1503,74 +2891,44 @@
       scene.add(mesh);
     });
 
-    // 4. 矩形工业顶棚、混凝土顶梁、冷白条形 LED 灯带、镀锌架空桥架与黄色消防管道
+    // 4. 矩形工业顶棚、混凝土顶梁、冷白 LED 灯带、架空桥架 (全部合批入 InstancedMesh) 与黄色消防管道
     const mainCeil = new THREE.Mesh(new THREE.PlaneGeometry(hallW, hallD), ceilingMat);
     mainCeil.rotation.x = Math.PI / 2;
     mainCeil.position.set(hallCx, cfg.height, hallCz);
     scene.add(mainCeil);
 
-    const beamMat = new THREE.MeshStandardMaterial({ color: 0xdbe0e6, roughness: 0.85 });
     for (let bz = b.minZ + 2.1; bz <= b.maxZ - 1.7; bz += 4.0) {
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(hallW - 0.1, 0.32, 0.28), beamMat);
-      beam.position.set(hallCx, cfg.height - 0.16, bz);
-      scene.add(beam);
+      batcher.add("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, composeBoxMatrix(sc.m4, hallCx, cfg.height - 0.16, bz, hallW - 0.1, 0.32, 0.28), 0xdbe0e6);
     }
 
-    // 中央直线型冷白条形 LED 灯具 (贯穿整个矩形 10kV 大厅)
-    const fixtureMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.5 });
-    const tubeMat = new THREE.MeshBasicMaterial({ color: 0xf8fcff });
     for (let lz = b.minZ + 1.9; lz <= b.maxZ - 2.0; lz += 3.5) {
-      const housing = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 1.45), fixtureMat);
-      housing.position.set(0.0, cfg.height - 0.36, lz);
-      scene.add(housing);
-      const tube = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 1.38), tubeMat);
-      tube.position.set(0.0, cfg.height - 0.41, lz);
-      scene.add(tube);
+      batcher.add("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, composeBoxMatrix(sc.m4, 0.0, cfg.height - 0.36, lz, 0.22, 0.08, 1.45), 0xcbd5e1);
+      batcher.add("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, composeBoxMatrix(sc.m4, 0.0, cfg.height - 0.41, lz, 0.16, 0.04, 1.38), 0xf8fcff);
     }
 
-    // 镀锌钢架空电缆桥架 (两列 10kV 柜体上方直线贯穿)
-    const trayMat = new THREE.MeshStandardMaterial({
-      color: 0x9aa4b0,
-      roughness: 0.45,
-      metalness: 0.65
-    });
-    const leftTray = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.12, 27.6), trayMat);
-    leftTray.position.set(-2.2, 3.62, -0.4);
-    scene.add(leftTray);
-
-    const rightTray = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.12, 24.4), trayMat);
-    rightTray.position.set(2.2, 3.62, 1.1);
-    scene.add(rightTray);
-
-    // 跨走廊架空桥架横梁
+    batcher.add("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, composeBoxMatrix(sc.m4, -2.2, 3.62, -0.4, 0.56, 0.12, 27.6), 0x9aa4b0);
+    batcher.add("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, composeBoxMatrix(sc.m4, 2.2, 3.62, 1.1, 0.56, 0.12, 24.4), 0x9aa4b0);
     [9.0, 1.2, -7.8].forEach(function (tz) {
-      const cross = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.1, 0.4), trayMat);
-      cross.position.set(0.0, 3.68, tz);
-      scene.add(cross);
+      batcher.add("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, composeBoxMatrix(sc.m4, 0.0, 3.68, tz, 4.6, 0.1, 0.4), 0x9aa4b0);
     });
 
-    // 顶棚黄色气体灭火消防管道 (沿西墙内侧直线敷设)
-    const pipeMat = new THREE.MeshStandardMaterial({
-      color: 0xeab308,
-      roughness: 0.4,
-      metalness: 0.3
-    });
-    const pipeGeom = new THREE.CylinderGeometry(0.045, 0.045, hallD - 1.2, 10);
-    pipeGeom.rotateX(Math.PI / 2);
-    const mainPipe = new THREE.Mesh(pipeGeom, pipeMat);
-    mainPipe.position.set(b.minX + 0.32, 4.15, hallCz);
-    scene.add(mainPipe);
+    // 顶棚黄色气体灭火消防管道
+    batcher.add(
+      "static_cyl_z",
+      assets.unitCylZGeom,
+      assets.instMatteStdMat,
+      composeBoxMatrix(sc.m4, b.minX + 0.32, 4.15, hallCz, 0.045, 0.045, hallD - 1.2),
+      0xeab308
+    );
 
-    // 悬挂绿色安全出口灯牌 (远端封闭北墙挂图上方 + 西墙入口大门上方)
+    // 悬挂绿色安全出口灯牌 (InstancedMesh 1 DC)
     const exitTex = createExitSignTexture("安全出口");
     const exitMat = new THREE.MeshBasicMaterial({ map: exitTex });
-    const exitSign1 = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.22, 0.05), exitMat);
-    exitSign1.position.set(-0.35, 3.55, b.minZ + 0.06);
-    scene.add(exitSign1);
+    batcher.add("arch_exit", assets.unitBoxGeom, exitMat, composeBoxMatrix(sc.m4, -0.35, 3.55, b.minZ + 0.06, 0.58, 0.22, 0.05));
+    batcher.add("arch_exit", assets.unitBoxGeom, exitMat, composeBoxMatrix(sc.m4, b.minX + 0.06, 3.55, 13.7, 0.58, 0.22, 0.05, 0, Math.PI / 2, 0));
 
-    const exitSign2 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.22, 0.58), exitMat);
-    exitSign2.position.set(b.minX + 0.06, 3.55, 13.7);
-    scene.add(exitSign2);
+    // 防止 yellowMat 未使用警告
+    void yellowMat;
 
     // 5. 砖红色绝缘胶垫 (8块精准匹配 10kV 段间断开)
     (cfg.mats || []).forEach(function (m) {
@@ -1595,10 +2953,18 @@
     });
   }
 
-  function buildRoomProps(scene, cfg) {
+  function buildRoomProps(scene, cfg, batcher) {
+    const assets = getSharedCabinetAssets();
+    const sc = getScratch();
     const hazardYB = createHazardStripeTexture("#EAB308", "#1E242B", 1, 4);
     const hazardRW = createHazardStripeTexture("#DC2626", "#F8FAFC", 4, 1);
+    const hazardGuardMat = new THREE.MeshBasicMaterial({ map: hazardYB });
     const vfdLouverTex = createVfdLouverTexture();
+    const vfdLouverMat = new THREE.MeshStandardMaterial({
+      map: vfdLouverTex,
+      roughness: 0.55,
+      metalness: 0.15
+    });
     const sldBoardTex = createSldWallboardTexture();
     const dcBankTex = createDcAuxBankTexture();
     const ppeTex = createPpeCabinetTexture();
@@ -1607,19 +2973,33 @@
       const g = new THREE.Group();
       g.position.set(p.x, p.y || 0, p.z);
       g.rotation.y = p.rotationY || 0;
+      const propWorldM4 = composeBoxMatrix(
+        new THREE.Matrix4(),
+        p.x,
+        p.y || 0,
+        p.z,
+        1,
+        1,
+        1,
+        0,
+        p.rotationY || 0,
+        0
+      );
+
+      function addPropPart(bucket, geom, mat, lx, ly, lz, sx, sy, sz, colorHex, rx, ry, rz) {
+        composeBoxMatrix(sc.m4b, lx, ly, lz, sx, sy, sz, rx || 0, ry || 0, rz || 0);
+        sc.m4.multiplyMatrices(propWorldM4, sc.m4b);
+        batcher.add(bucket, geom, mat, sc.m4, colorHex);
+      }
 
       const w = p.width;
       const h = p.height;
       const d = p.depth;
+      let needsGroup = false;
 
       if (p.kind === "bus_bridge") {
-        // 架空封闭母线桥 (灰色钢壳 + 加强筋 + 底部带电指示条)
-        const body = new THREE.Mesh(
-          new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshStandardMaterial({ color: 0xc5cbd2, roughness: 0.52, metalness: 0.35 })
-        );
-        body.position.y = h / 2;
-        g.add(body);
+        // 架空封闭母线桥 (灰色钢壳合批 + 底部带电指示条)
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xc5cbd2);
 
         const stripe = new THREE.Mesh(
           new THREE.BoxGeometry(w + 0.02, 0.06, d - 0.12),
@@ -1627,67 +3007,61 @@
         );
         stripe.position.set(0, 0.05, 0);
         g.add(stripe);
+        needsGroup = true;
         if (p.linkedCabId) {
           sceneApp.busBridgeIndicators[p.linkedCabId] = stripe;
         }
       } else if (p.kind === "vfd_atv1200") {
-        // 施耐德 ATV 1200C-S 三柜宽中压变频器本体 + 动态实时 HMI 屏
-        const bodyMat = new THREE.MeshStandardMaterial({
-          color: 0xdcdedb,
-          roughness: 0.48,
-          metalness: 0.22
-        });
-        const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
-        body.position.y = h / 2;
-        g.add(body);
+        // 施耐德 ATV 1200C-S 三柜宽中压变频器本体 + 顶部标识 + 22 片滤网合批 + 实时 HMI 屏
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xdcdedb);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h - 0.09, d / 2 + 0.012, w + 0.01, 0.14, 0.045, 0x1e8242);
 
-        // 顶部标志性翡翠绿施耐德横条
-        const greenRail = new THREE.Mesh(
-          new THREE.BoxGeometry(w + 0.01, 0.12, 0.04),
-          new THREE.MeshStandardMaterial({ color: 0x1ea84c, roughness: 0.4 })
+        const vfdHdrCanvas = makeCanvas(512, 64);
+        const vhCtx = vfdHdrCanvas.getContext("2d");
+        vhCtx.fillStyle = "#1E8242";
+        vhCtx.fillRect(0, 0, 512, 64);
+        vhCtx.fillStyle = "#FFFFFF";
+        vhCtx.font = "700 28px 'IBM Plex Sans', sans-serif";
+        vhCtx.textAlign = "left";
+        vhCtx.fillText((p.vsiUnit === "vsi2" ? "2# " : "1# ") + "ATV 1200C-S", 24, 42);
+        vhCtx.textAlign = "right";
+        vhCtx.font = "600 22px 'IBM Plex Sans', sans-serif";
+        vhCtx.fillText("Schneider Electric", 488, 42);
+        const hdrFace = new THREE.Mesh(
+          new THREE.PlaneGeometry(w + 0.01, 0.14),
+          new THREE.MeshStandardMaterial({ map: createCanvasTexture(vfdHdrCanvas), roughness: 0.36 })
         );
-        greenRail.position.set(0, h - 0.08, d / 2 + 0.01);
-        g.add(greenRail);
+        hdrFace.position.set(0, h - 0.09, d / 2 + 0.036);
+        g.add(hdrFace);
 
-        // 3个柜门 x 4片白色菱形网孔滤网面板
-        const louverMat = new THREE.MeshStandardMaterial({
-          map: vfdLouverTex,
-          roughness: 0.55,
-          metalness: 0.15
-        });
         const bayW = w / 3;
         for (let b = 0; b < 3; b++) {
           const bx = -w / 2 + bayW * (b + 0.5);
-          // 柜门竖缝
-          const seam = new THREE.Mesh(
-            new THREE.BoxGeometry(0.015, h - 0.16, 0.02),
-            new THREE.MeshBasicMaterial({ color: 0x64748b })
-          );
-          seam.position.set(bx - bayW / 2, h / 2, d / 2 + 0.006);
-          g.add(seam);
+          addPropPart("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, bx - bayW / 2, h / 2, d / 2 + 0.006, 0.015, h - 0.16, 0.02, 0x64748b);
 
-          // 每扇门 4 块滤网窗 (靠近电抗器侧门上部保留 HMI 触摸屏位置)
           for (let row = 0; row < 4; row++) {
             if (b === 2 && row === 0) continue;
-            const tile = new THREE.Mesh(
-              new THREE.PlaneGeometry(bayW - 0.22, 0.42),
-              louverMat
-            );
-            tile.position.set(bx, h - 0.48 - row * 0.52, d / 2 + 0.014);
-            g.add(tile);
+            addPropPart("prop_vfd_louver", assets.unitPlaneGeom, vfdLouverMat, bx, h - 0.5 - row * 0.51, d / 2 + 0.014, bayW - 0.22, 0.42, 1);
           }
+
+          addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, bx, 0.14, d / 2 + 0.01, bayW - 0.22, 0.07, 0.016, 0x1e2227);
         }
 
-        // 右门 HMI 实时频率触摸屏 + 急停按钮
+        // 右门 10寸 Magelis 实时频率触摸屏 + 黄色护圈红色蘑菇头急停按钮
         const hmiCanvas = makeCanvas(320, 256);
         paintVfdHmiCanvas(hmiCanvas, p.vsiUnit || "vsi1", null, null);
         const hmiTex = createCanvasTexture(hmiCanvas);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, w / 2 - bayW * 0.5, h - 0.52, d / 2 + 0.012, 0.8, 0.62, 0.024, 0x262b30);
         const hmiMesh = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.76, 0.58),
+          new THREE.PlaneGeometry(0.74, 0.55),
           new THREE.MeshBasicMaterial({ map: hmiTex })
         );
-        hmiMesh.position.set(w / 2 - bayW * 0.5, h - 0.52, d / 2 + 0.018);
+        hmiMesh.position.set(w / 2 - bayW * 0.5, h - 0.52, d / 2 + 0.026);
         g.add(hmiMesh);
+        needsGroup = true;
+
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, w / 2 - bayW * 0.5 - 0.24, h - 0.94, d / 2 + 0.014, 0.11, 0.11, 0.02, 0xfacc15);
+        addPropPart("static_cyl_z", assets.unitCylZGeom, assets.instMatteStdMat, w / 2 - bayW * 0.5 - 0.24, h - 0.94, d / 2 + 0.032, 0.03, 0.03, 0.03, 0xdc2626);
 
         sceneApp.vfdHmiUpdaters.push({
           unit: p.vsiUnit || "vsi1",
@@ -1696,13 +3070,7 @@
           lastSig: ""
         });
       } else if (p.kind === "vfd_reactor_pair") {
-        const body = new THREE.Mesh(
-          new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshStandardMaterial({ color: 0xdcdedb, roughness: 0.5, metalness: 0.2 })
-        );
-        body.position.y = h / 2;
-        g.add(body);
-
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xdcdedb);
         const front = new THREE.Mesh(
           new THREE.PlaneGeometry(w - 0.02, h - 0.04),
           new THREE.MeshStandardMaterial({
@@ -1712,8 +3080,8 @@
         );
         front.position.set(0, h / 2, d / 2 + 0.01);
         g.add(front);
+        needsGroup = true;
       } else if (p.kind === "handcart_trolley_bay") {
-        // 红白警示泊位底框
         const pad = new THREE.Mesh(
           new THREE.PlaneGeometry(w + 0.25, d + 0.25),
           new THREE.MeshBasicMaterial({ map: hazardRW })
@@ -1721,43 +3089,26 @@
         pad.rotation.x = -Math.PI / 2;
         pad.position.y = 0.008;
         g.add(pad);
+        needsGroup = true;
 
-        // 3台钢制 HVX 手车转运小车
-        const frameMat = new THREE.MeshStandardMaterial({
-          color: 0x475569,
-          roughness: 0.45,
-          metalness: 0.6
-        });
+        // 3台钢制 HVX 手车转运小车 (18 根钢件全合批)
         for (let i = -1; i <= 1; i++) {
-          const trolley = new THREE.Group();
-          trolley.position.set(i * 0.56, 0, -0.05);
-          const deck = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.72), frameMat);
-          deck.position.y = 0.62;
-          trolley.add(deck);
-          const handle = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.05), frameMat);
-          handle.position.set(0, 0.86, 0.34);
-          trolley.add(handle);
+          const tx = i * 0.56;
+          const tz = -0.05;
+          addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, tx, 0.62, tz, 0.46, 0.06, 0.72, 0x475569);
+          addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, tx, 0.86, tz + 0.34, 0.46, 0.44, 0.05, 0x475569);
           [
             [-0.19, -0.3],
             [0.19, -0.3],
             [-0.19, 0.3],
             [0.19, 0.3]
           ].forEach(function (legPos) {
-            const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.62, 0.05), frameMat);
-            leg.position.set(legPos[0], 0.31, legPos[1]);
-            trolley.add(leg);
+            addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, tx + legPos[0], 0.31, tz + legPos[1], 0.05, 0.62, 0.05, 0x475569);
           });
-          g.add(trolley);
         }
 
         // 黄色双层绝缘踏台 + 橙色反光安全锥
-        const stool = new THREE.Mesh(
-          new THREE.BoxGeometry(0.42, 0.36, 0.34),
-          new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.5 })
-        );
-        stool.position.set(-0.78, 0.18, 0.42);
-        g.add(stool);
-
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, -0.78, 0.18, 0.42, 0.42, 0.36, 0.34, 0xeab308);
         const cone = new THREE.Mesh(
           new THREE.ConeGeometry(0.14, 0.48, 12),
           new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45 })
@@ -1765,62 +3116,28 @@
         cone.position.set(0.78, 0.24, 0.42);
         g.add(cone);
       } else if (p.kind === "dc_aux_bank") {
-        const body = new THREE.Mesh(
-          new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshStandardMaterial({ color: 0xd4d8dc, roughness: 0.5, metalness: 0.2 })
-        );
-        body.position.y = h / 2;
-        g.add(body);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xd4d8dc);
         const front = new THREE.Mesh(
           new THREE.PlaneGeometry(w - 0.02, h - 0.02),
           new THREE.MeshStandardMaterial({ map: dcBankTex, roughness: 0.4 })
         );
         front.position.set(0, h / 2, d / 2 + 0.01);
         g.add(front);
+        needsGroup = true;
       } else if (p.kind === "structural_column") {
-        const col = new THREE.Mesh(
-          new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshStandardMaterial({ color: 0xedf0f3, roughness: 0.85 })
-        );
-        col.position.y = h / 2;
-        g.add(col);
-
-        // 四角黄黑防撞护角条 (0 ~ 1.35m)
-        const guardMat = new THREE.MeshBasicMaterial({ map: hazardYB });
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xedf0f3);
         [
           [-w / 2, -d / 2],
           [w / 2, -d / 2],
           [-w / 2, d / 2],
           [w / 2, d / 2]
         ].forEach(function (corner) {
-          const guard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.35, 0.08), guardMat);
-          guard.position.set(corner[0], 0.68, corner[1]);
-          g.add(guard);
+          addPropPart("prop_col_guard", assets.unitBoxGeom, hazardGuardMat, corner[0], 0.68, corner[1], 0.08, 1.35, 0.08);
         });
       } else if (p.kind === "double_door_rodent") {
-        // 深炭灰双开设备大门
-        const doorMesh = new THREE.Mesh(
-          new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshStandardMaterial({ color: 0x2f353d, roughness: 0.6, metalness: 0.3 })
-        );
-        doorMesh.position.y = h / 2;
-        g.add(doorMesh);
-
-        // 门缝中线与推杠把手
-        const seam = new THREE.Mesh(
-          new THREE.BoxGeometry(0.03, h, 0.03),
-          new THREE.MeshBasicMaterial({ color: 0x111827 })
-        );
-        seam.position.set(0, h / 2, d / 2 + 0.01);
-        g.add(seam);
-
-        // 0.45m 不锈钢防鼠板 + 顶部黄黑斜纹贴条
-        const barrier = new THREE.Mesh(
-          new THREE.BoxGeometry(w + 0.06, 0.45, 0.06),
-          new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.32, metalness: 0.78 })
-        );
-        barrier.position.set(0, 0.225, d / 2 + 0.06);
-        g.add(barrier);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0x2f353d);
+        addPropPart("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, 0, h / 2, d / 2 + 0.01, 0.03, h, 0.03, 0x111827);
+        addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, 0, 0.225, d / 2 + 0.06, w + 0.06, 0.45, 0.06, 0xcbd5e1);
 
         const topTrim = new THREE.Mesh(
           new THREE.BoxGeometry(w + 0.07, 0.06, 0.07),
@@ -1828,105 +3145,44 @@
         );
         topTrim.position.set(0, 0.45, d / 2 + 0.06);
         g.add(topTrim);
+        needsGroup = true;
       } else if (p.kind === "precision_ac") {
-        // 黄色混凝土基座 + 银灰工业精密空调
-        const plinth = new THREE.Mesh(
-          new THREE.BoxGeometry(w + 0.08, 0.18, d + 0.08),
-          new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.75 })
-        );
-        plinth.position.y = 0.09;
-        g.add(plinth);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, 0.09, 0, w + 0.08, 0.18, d + 0.08, 0xeab308);
+        addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, 0, 0.18 + (h - 0.18) / 2, 0, w, h - 0.18, d, 0xc5cdd6);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h * 0.65, d / 2 + 0.01, w * 0.76, h * 0.42, 0.01, 0x334155);
 
-        const unit = new THREE.Mesh(
-          new THREE.BoxGeometry(w, h - 0.18, d),
-          new THREE.MeshStandardMaterial({ color: 0xc5cdd6, roughness: 0.42, metalness: 0.45 })
-        );
-        unit.position.y = 0.18 + (h - 0.18) / 2;
-        g.add(unit);
-
-        const vent = new THREE.Mesh(
-          new THREE.PlaneGeometry(w * 0.76, h * 0.42),
-          new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 })
-        );
-        vent.position.set(0, h * 0.65, d / 2 + 0.01);
-        g.add(vent);
-
-        // 入口端精密空调旁附设银色 EA 排风风管 (靠近双开设备大门侧)
         if (p.id === "ac_near_g01") {
-          const duct = new THREE.Mesh(
-            new THREE.BoxGeometry(0.45, 4.4, 0.45),
-            new THREE.MeshStandardMaterial({ color: 0xb8c2cc, roughness: 0.35, metalness: 0.65 })
-          );
-          duct.position.set(-0.82, 2.2, -0.35);
-          g.add(duct);
+          addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, -0.82, 2.2, -0.35, 0.45, 4.4, 0.45, 0xb8c2cc);
         }
       } else if (p.kind === "ppe_cabinet_pair") {
-        const body = new THREE.Mesh(
-          new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.48, metalness: 0.2 })
-        );
-        body.position.y = h / 2;
-        g.add(body);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0x1d4ed8);
         const front = new THREE.Mesh(
           new THREE.PlaneGeometry(w - 0.02, h - 0.02),
           new THREE.MeshStandardMaterial({ map: ppeTex, roughness: 0.4 })
         );
         front.position.set(0, h / 2, d / 2 + 0.01);
         g.add(front);
+        needsGroup = true;
 
-        // 旁侧两台红色推车式干粉灭火器
-        const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.38, metalness: 0.3 });
+        // 旁侧两台红色推车式干粉灭火器 (合批)
         [-w / 2 - 0.34, -w / 2 - 0.72].forEach(function (ex) {
-          const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.76, 14), redMat);
-          tank.position.set(ex, 0.5, 0.05);
-          g.add(tank);
-          const wheel = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.11, 0.11, 0.32, 12),
-            new THREE.MeshStandardMaterial({ color: 0x1e293b })
-          );
-          wheel.rotation.z = Math.PI / 2;
-          wheel.position.set(ex, 0.11, 0.05);
-          g.add(wheel);
+          addPropPart("static_cyl_y", assets.unitCylYGeom, assets.instMatteStdMat, ex, 0.5, 0.05, 0.13, 0.76, 0.13, 0xdc2626);
+          addPropPart("static_cyl_y", assets.unitCylYGeom, assets.instMatteStdMat, ex, 0.11, 0.05, 0.11, 0.32, 0.11, 0x1e293b, 0, 0, Math.PI / 2);
         });
       } else if (p.kind === "operator_desk") {
-        const top = new THREE.Mesh(
-          new THREE.BoxGeometry(w, 0.06, d),
-          new THREE.MeshStandardMaterial({ color: 0xd8dee6, roughness: 0.5 })
-        );
-        top.position.y = h - 0.03;
-        g.add(top);
-
-        const legMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.4 });
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h - 0.03, 0, w, 0.06, d, 0xd8dee6);
         [
           [-w / 2 + 0.08, -d / 2 + 0.08],
           [w / 2 - 0.08, -d / 2 + 0.08],
           [-w / 2 + 0.08, d / 2 - 0.08],
           [w / 2 - 0.08, d / 2 - 0.08]
         ].forEach(function (lp) {
-          const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, h - 0.06, 0.05), legMat);
-          leg.position.set(lp[0], (h - 0.06) / 2, lp[1]);
-          g.add(leg);
+          addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, lp[0], (h - 0.06) / 2, lp[1], 0.05, h - 0.06, 0.05, 0x475569);
         });
-
-        // 桌面红色倒闸规程文件夹
-        const binder = new THREE.Mesh(
-          new THREE.BoxGeometry(0.32, 0.04, 0.24),
-          new THREE.MeshStandardMaterial({ color: 0xc92a2a, roughness: 0.5 })
-        );
-        binder.position.set(-0.24, h + 0.02, 0.05);
-        g.add(binder);
-
-        // 黑色网面值班转椅
-        const chairMat = new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.7 });
-        const seat = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.46), chairMat);
-        seat.position.set(0.12, 0.46, 0.52);
-        g.add(seat);
-        const back = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.48, 0.05), chairMat);
-        back.position.set(0.12, 0.72, 0.72);
-        g.add(back);
-        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.42, 10), chairMat);
-        stem.position.set(0.12, 0.22, 0.52);
-        g.add(stem);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, -0.24, h + 0.02, 0.05, 0.32, 0.04, 0.24, 0xc92a2a);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0.12, 0.46, 0.52, 0.46, 0.06, 0.46, 0x1e242b);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0.12, 0.72, 0.72, 0.44, 0.48, 0.05, 0x1e242b);
+        addPropPart("static_cyl_y", assets.unitCylYGeom, assets.instMatteStdMat, 0.12, 0.22, 0.52, 0.045, 0.42, 0.045, 0x1e242b);
       } else if (p.kind === "sld_wallboard") {
         const board = new THREE.Mesh(
           new THREE.BoxGeometry(w, h, d),
@@ -1934,334 +3190,639 @@
         );
         board.position.y = h / 2;
         g.add(board);
-
-        // 右侧红色壁挂式室内消火栓箱
-        const fireBox = new THREE.Mesh(
-          new THREE.BoxGeometry(0.72, 1.15, 0.22),
-          new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 })
-        );
-        fireBox.position.set(w / 2 + 0.65, 0.12, 0.1);
-        g.add(fireBox);
+        needsGroup = true;
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, w / 2 + 0.65, 0.12, 0.1, 0.72, 1.15, 0.22, 0xdc2626);
       } else {
-        // 兜底通用工业设备体
-        const box = new THREE.Mesh(
-          new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshStandardMaterial({ color: 0xd1d5db, roughness: 0.55 })
-        );
-        box.position.y = h / 2;
-        g.add(box);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xd1d5db);
       }
 
-      scene.add(g);
+      if (needsGroup) {
+        scene.add(g);
+      }
     });
   }
 
-  // ==================== 28 面 10kV / VSI 可交互开关柜三维建模 (门体铰链 + 可视手车 + 2选1锁匙 + LOTO) ====================
+  // ==================== 28 面 10kV / VSI 高精度实体 3D 凸起开关柜建模 (InstancedMesh + 合并浮雕贴图) ====================
 
-  function createInteractiveCabinet(placement, initialVis) {
+  function updateRotaryKnobInstance(rec, k, angleRad) {
+    if (!k || !sceneApp.dynInst) return;
+    const sc = getScratch();
+    const sinA = Math.sin(angleRad);
+    const cosA = Math.cos(angleRad);
+
+    composeBoxMatrix(sc.m4b, k.x, k.y, k.baseZ + k.gripZ, k.gripW, k.gripH, k.gripD, 0, 0, angleRad);
+    sc.m4.multiplyMatrices(rec.rootWorldM4, sc.m4b);
+    sceneApp.dynInst.setMatrix("dyn_knob_black", k.gripIdx, sc.m4);
+
+    composeBoxMatrix(
+      sc.m4b,
+      k.x - sinA * k.ptrY,
+      k.y + cosA * k.ptrY,
+      k.baseZ + k.ptrZ,
+      k.ptrW,
+      k.ptrH,
+      k.ptrD,
+      0,
+      0,
+      angleRad
+    );
+    sc.m4.multiplyMatrices(rec.rootWorldM4, sc.m4b);
+    sceneApp.dynInst.setMatrix("dyn_knob_white", k.ptrIdx, sc.m4);
+  }
+
+  function updateBrassBladeInstance(rec, lk, angleRad) {
+    if (!lk || !sceneApp.dynInst) return;
+    const sc = getScratch();
+    const bx = lk.x - Math.sin(angleRad) * 0.016;
+    const by = lk.y - 0.016 + Math.cos(angleRad) * 0.016;
+    composeBoxMatrix(sc.m4b, bx, by, lk.z, 0.01, 0.038, 0.004, 0, 0, angleRad);
+    sc.m4.multiplyMatrices(rec.rootWorldM4, sc.m4b);
+    sceneApp.dynInst.setMatrix("dyn_brass_blade", lk.bladeIdx, sc.m4);
+  }
+
+  function updateEarthLeverInstance(rec, angleRad) {
+    const el = rec.dyn.earthLever;
+    if (!el || !sceneApp.dynInst) return;
+    const sc = getScratch();
+    composeBoxMatrix(sc.m4b, el.x, el.y, el.z, 0.024, 0.13, 0.02, 0, 0, angleRad);
+    sc.m4.multiplyMatrices(rec.rootWorldM4, sc.m4b);
+    sceneApp.dynInst.setMatrix("dyn_earth_lever", el.idx, sc.m4);
+  }
+
+  function updateDoorInstances(rec) {
+    const dyn = sceneApp.dynInst;
+    if (!dyn || !rec.dyn.door) return;
+    const dp = rec.dyn.door;
+    const sc = getScratch();
+
+    // 计算中门门扇当前世界变换矩阵: rootWorldM4 * doorPivotLocalM4
+    composeBoxMatrix(
+      sc.m4b,
+      dp.pivotX,
+      dp.pivotY,
+      dp.pivotZ,
+      1,
+      1,
+      1,
+      0,
+      rec.currentDoorAngle,
+      0
+    );
+    sc.m4c.multiplyMatrices(rec.rootWorldM4, sc.m4b);
+
+    function setDoorPart(poolKey, idx, lx, ly, lz, sx, sy, sz, rz) {
+      composeBoxMatrix(sc.m4b, lx, ly, lz, sx, sy, sz, 0, 0, rz || 0);
+      sc.m4.multiplyMatrices(sc.m4c, sc.m4b);
+      dyn.setMatrix(poolKey, idx, sc.m4);
+    }
+
+    // 1. 4 块门体钢背板 (开门时呈现完整实心门厚与背板)
+    const doorW = dp.doorW;
+    const winY = dp.winY;
+    const winH = dp.winH;
+    const topDoorH = dp.topDoorH;
+    const botDoorH = dp.botDoorH;
+    const sideStileW = dp.sideStileW;
+    const winW = dp.winW;
+
+    setDoorPart("dyn_door_dark", dp.backIdx[0], doorW / 2, winY + winH + topDoorH / 2, 0.012, doorW, topDoorH, 0.0235);
+    setDoorPart("dyn_door_dark", dp.backIdx[1], doorW / 2, botDoorH / 2, 0.012, doorW, botDoorH, 0.0235);
+    setDoorPart("dyn_door_dark", dp.backIdx[2], sideStileW / 2, winY + winH / 2, 0.012, sideStileW, winH, 0.0235);
+    setDoorPart("dyn_door_dark", dp.backIdx[3], doorW - sideStileW / 2, winY + winH / 2, 0.012, sideStileW, winH, 0.0235);
+
+    // 2. 4 条凸起 EPDM 黑色橡胶观察窗压条 + 半透明防爆玻璃窗
+    const gt = 0.02;
+    const gd = 0.014;
+    setDoorPart("dyn_door_rubber", dp.gasketIdx[0], doorW / 2, winY + winH + gt / 2 - 0.004, 0.024, winW + gt * 2, gt, gd);
+    setDoorPart("dyn_door_rubber", dp.gasketIdx[1], doorW / 2, winY - gt / 2 + 0.004, 0.024, winW + gt * 2, gt, gd);
+    setDoorPart("dyn_door_rubber", dp.gasketIdx[2], sideStileW - gt / 2 + 0.004, winY + winH / 2, 0.024, gt, winH, gd);
+    setDoorPart("dyn_door_rubber", dp.gasketIdx[3], doorW - sideStileW + gt / 2 - 0.004, winY + winH / 2, 0.024, gt, winH, gd);
+    setDoorPart("dyn_door_glass", dp.glassIdx, doorW / 2, winY + winH / 2, 0.018, winW, winH, 1);
+
+    // 3. 机械应急分闸柱塞 (含按下回弹行程)
+    if (dp.plungerCollarIdx !== null) {
+      const press = rec.mechTripTimer > 0 ? Math.sin((rec.mechTripTimer / 0.28) * Math.PI) : 0;
+      setDoorPart("dyn_door_cyl_chrome", dp.plungerCollarIdx, 0.665, 0.555, 0.026, 0.016, 0.016, 0.012);
+      setDoorPart("dyn_door_cyl_chrome", dp.plungerBtnIdx, 0.665, 0.555, 0.036 - press * 0.008, 0.0115, 0.0115, 0.016);
+    }
+
+    // 4. 底部摇孔镀铬衬套 + 黑孔 + 铰链活门片 (随摇进自动摆开) + 右下双 M6 六角螺柱 + 右缘镀铬门锁
+    const cx = dp.crankDoorX;
+    setDoorPart("dyn_door_cyl_chrome", dp.crankSocketIdx, cx, 0.12, 0.025, 0.022, 0.022, 0.008);
+    setDoorPart("dyn_door_cyl_black", dp.crankHoleIdx, cx, 0.12, 0.027, 0.014, 0.014, 0.01);
+
+    const shAng = rec.currentShutterAngle || 0;
+    const cosS = Math.cos(shAng);
+    const sinS = Math.sin(shAng);
+    const shOx = cx - 0.028;
+    const shOy = 0.12;
+    setDoorPart("dyn_door_box_black", dp.shutterFlapIdx, shOx + 0.028 * cosS, shOy + 0.028 * sinS, 0.033, 0.058, 0.048, 0.008, shAng);
+    setDoorPart("dyn_door_box_black", dp.shutterTabIdx, shOx + 0.048 * cosS + 0.012 * sinS, shOy + 0.048 * sinS - 0.012 * cosS, 0.039, 0.016, 0.014, 0.014, shAng);
+
+    setDoorPart("dyn_door_cyl_chrome", dp.studIdx[0], doorW - 0.092, 0.082, 0.028, 0.006, 0.006, 0.012);
+    setDoorPart("dyn_door_cyl_chrome", dp.studIdx[1], doorW - 0.092, 0.115, 0.028, 0.006, 0.006, 0.012);
+    setDoorPart("dyn_door_cyl_chrome", dp.camLockIdx, 0.826, 0.42, 0.026, 0.0145, 0.0145, 0.01);
+    setDoorPart("dyn_door_box_black", dp.camSlotIdx, 0.826, 0.42, 0.032, 0.005, 0.018, 0.004);
+
+    if (dp.brassLockIdx !== null) {
+      setDoorPart("dyn_door_cyl_brass", dp.brassLockIdx, 0.656, 0.13, 0.03, 0.02, 0.02, 0.026);
+    }
+  }
+
+  function updateTruckInstances(rec) {
+    const dyn = sceneApp.dynInst;
+    if (!dyn || !rec.dyn.truck) return;
+    const tp = rec.dyn.truck;
+    const sc = getScratch();
+    const tz = rec.truckTestZ + (rec.truckWorkZ - rec.truckTestZ) * rec.currentTruckRatio;
+
+    composeBoxMatrix(sc.m4b, 0, tp.baseY, tz, 1, 1, 1);
+    sc.m4c.multiplyMatrices(rec.rootWorldM4, sc.m4b);
+
+    // 手车底盘 + 机构深钢背箱 + 三相极柱
+    composeBoxMatrix(sc.m4b, 0, 0.05, 0, tp.chassisW, 0.1, 0.56);
+    sc.m4.multiplyMatrices(sc.m4c, sc.m4b);
+    dyn.setMatrix("dyn_truck_chassis", tp.chassisIdx, sc.m4);
+
+    composeBoxMatrix(sc.m4b, 0, 0.232, 0.24, tp.mechW, 0.28, 0.06);
+    sc.m4.multiplyMatrices(sc.m4c, sc.m4b);
+    dyn.setMatrix("dyn_truck_dark", tp.mechBackIdx, sc.m4);
+
+    for (let p = -1; p <= 1; p++) {
+      composeBoxMatrix(sc.m4b, p * 0.2, 0.34, -0.06, 1, 1, 1);
+      sc.m4.multiplyMatrices(sc.m4c, sc.m4b);
+      dyn.setMatrix("dyn_truck_poles", tp.poleIdx[p + 1], sc.m4);
+    }
+  }
+
+  function updatePooledMvPointLight() {
+    const pt = sceneApp.pooledMvPointLight;
+    if (!pt) return;
+    let bestRec = null;
+    let bestDistSq = Infinity;
+    const ids = Object.keys(sceneApp.cabinetRecords);
+    for (let i = 0; i < ids.length; i++) {
+      const rec = sceneApp.cabinetRecords[ids[i]];
+      if (!rec || !rec.mvLightOn) continue;
+      const dx = rec.placement.position.x - sceneApp.playerPos.x;
+      const dz = rec.placement.position.z - sceneApp.playerPos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestRec = rec;
+      }
+    }
+    if (bestRec) {
+      const sc = getScratch();
+      sc.v3.set(0, 1.4, 0.26).applyMatrix4(bestRec.rootWorldM4);
+      pt.position.copy(sc.v3);
+      pt.intensity = 1.65;
+      sceneApp.activeLightCount = 3;
+    } else {
+      pt.intensity = 0;
+      sceneApp.activeLightCount = 2;
+    }
+  }
+
+  function createInteractiveCabinet(placement, initialVis, batcher, dynInst) {
+    const assets = getSharedCabinetAssets();
+    const sc = getScratch();
+    const layout = getCabinetFrontLayout(initialVis);
     const w = placement.dimensions.width;
     const h = placement.dimensions.height;
     const d = placement.dimensions.depth;
+    const frontFaceZ = d / 2 + 0.008;
 
     const root = new THREE.Group();
     root.position.set(placement.position.x, 0, placement.position.z);
     root.rotation.y = placement.rotationY || 0;
     root.userData.cabId = placement.cabId;
 
-    const steelMat = new THREE.MeshStandardMaterial({
-      color: 0xdcdedb,
-      roughness: 0.5,
-      metalness: 0.22
-    });
-    const darkInteriorMat = new THREE.MeshStandardMaterial({
-      color: 0x1e252e,
-      roughness: 0.78,
-      metalness: 0.3
-    });
-    const seamW = w - 0.014;
+    const rootWorldM4 = composeBoxMatrix(
+      new THREE.Matrix4(),
+      placement.position.x,
+      0,
+      placement.position.z,
+      1,
+      1,
+      1,
+      0,
+      placement.rotationY || 0,
+      0
+    );
 
-    // 柜体垂直三段划分
+    function addCabStatic(bucket, geom, mat, lx, ly, lz, sx, sy, sz, colorHex, rx, ry, rz) {
+      composeBoxMatrix(sc.m4b, lx, ly, lz, sx, sy, sz, rx || 0, ry || 0, rz || 0);
+      sc.m4.multiplyMatrices(rootWorldM4, sc.m4b);
+      batcher.add(bucket, geom, mat, sc.m4, colorHex);
+    }
+
+    const seamW = w - 0.014;
     const lowH = 0.72;
     const midH = 0.84;
     const topH = h - lowH - midH;
 
-    // 1. 下部电缆室实体 + 上部低压仪表室实体 + 中部手车室空腔后/侧壁
-    const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(seamW, lowH, d), steelMat);
-    lowerBody.position.set(0, lowH / 2, 0);
-    root.add(lowerBody);
-
-    const upperBody = new THREE.Mesh(new THREE.BoxGeometry(seamW, topH, d), steelMat);
-    upperBody.position.set(0, lowH + midH + topH / 2, 0);
-    root.add(upperBody);
-
-    // 中部空腔外壳 (左壁、右壁、后壁，留出正面可透视及开门展示真实内部手车！)
+    // 1. 柜体三段钢壳 + 中部手车空腔 + 4 只不锈钢合页 (全合批至静态 InstancedMesh)
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH / 2, 0, seamW, lowH, d, 0xd6dadf);
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH + midH + topH / 2, 0, seamW, topH, d, 0xd6dadf);
     const sideThick = 0.055;
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(sideThick, midH, d), steelMat);
-    leftWall.position.set(-seamW / 2 + sideThick / 2, lowH + midH / 2, 0);
-    root.add(leftWall);
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, -seamW / 2 + sideThick / 2, lowH + midH / 2, 0, sideThick, midH, d, 0xd6dadf);
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, seamW / 2 - sideThick / 2, lowH + midH / 2, 0, sideThick, midH, d, 0xd6dadf);
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH + midH / 2, -d / 2 + 0.11, seamW, midH, 0.22, 0x1f252e);
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH + 0.015, 0, seamW - 0.1, 0.03, d - 0.08, 0x1f252e);
 
-    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(sideThick, midH, d), steelMat);
-    rightWall.position.set(seamW / 2 - sideThick / 2, lowH + midH / 2, 0);
-    root.add(rightWall);
-
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(seamW, midH, 0.22), darkInteriorMat);
-    backWall.position.set(0, lowH + midH / 2, -d / 2 + 0.11);
-    root.add(backWall);
-
-    const cavityFloor = new THREE.Mesh(new THREE.BoxGeometry(seamW - 0.1, 0.03, d - 0.08), darkInteriorMat);
-    cavityFloor.position.set(0, lowH + 0.015, 0);
-    root.add(cavityFloor);
-
-    // 腔内母线带电指示灯条 (后部静触头活门上方)
-    const busGlowMat = new THREE.MeshBasicMaterial({ color: 0x334155 });
-    const busGlowBar = new THREE.Mesh(new THREE.BoxGeometry(seamW - 0.18, 0.045, 0.04), busGlowMat);
-    busGlowBar.position.set(0, lowH + midH - 0.07, -d / 2 + 0.25);
-    root.add(busGlowBar);
-
-    // 2. 内部真实 3D HVX 断路器手车机构 (沿 Z 轴摇进工作位 / 摇出试验位)
-    const truckGroup = new THREE.Group();
-    const truckWorkZ = 0.02;
-    const truckTestZ = d / 2 - 0.34;
-    const initRatio = initialVis.truckOffsetRatio || 0;
-    truckGroup.position.set(
-      0,
-      lowH + 0.04,
-      truckTestZ + (truckWorkZ - truckTestZ) * initRatio
-    );
-
-    const chassis = new THREE.Mesh(
-      new THREE.BoxGeometry(seamW - 0.18, 0.1, 0.56),
-      new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.65 })
-    );
-    chassis.position.set(0, 0.05, 0);
-    truckGroup.add(chassis);
-
-    // 3相暗红褐色环氧浇注固封极柱
-    const poleMat = new THREE.MeshStandardMaterial({
-      color: 0x8b3a2b,
-      roughness: 0.42,
-      metalness: 0.22
+    [0.24, 0.94, 1.42, 2.02].forEach(function (hy) {
+      addCabStatic("static_cyl_y", assets.unitCylYGeom, assets.instMetalStdMat, -seamW / 2 + 0.004, hy, d / 2 + 0.008, 0.008, 0.072, 0.008, 0xc8cdd2);
     });
-    for (let p = -1; p <= 1; p++) {
-      const pole = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.075, 0.075, 0.44, 14),
-        poleMat
-      );
-      pole.position.set(p * 0.2, 0.34, -0.06);
-      truckGroup.add(pole);
-    }
 
-    // 手车正面机构面板
-    const mechPlate = new THREE.Mesh(
-      new THREE.BoxGeometry(seamW - 0.2, 0.48, 0.06),
-      new THREE.MeshStandardMaterial({ color: 0x3c444f, roughness: 0.55, metalness: 0.35 })
+    // 腔内顶部暖白照明灯条 + 后部母线带电条 (合批至 dyn_bar 动态实例池)
+    const mvLampBarIdx = dynInst.alloc("dyn_bar", assets.unitBoxGeom, assets.barInstMat, true);
+    composeBoxMatrix(sc.m4b, 0, lowH + midH - 0.03, 0.22, seamW - 0.22, 0.025, 0.06);
+    sc.m4.multiplyMatrices(rootWorldM4, sc.m4b);
+    dynInst.setMatrix("dyn_bar", mvLampBarIdx, sc.m4);
+
+    const busGlowBarIdx = dynInst.alloc("dyn_bar", assets.unitBoxGeom, assets.barInstMat, true);
+    composeBoxMatrix(sc.m4b, 0, lowH + midH - 0.07, -d / 2 + 0.25, seamW - 0.18, 0.045, 0.04);
+    sc.m4.multiplyMatrices(rootWorldM4, sc.m4b);
+    dynInst.setMatrix("dyn_bar", busGlowBarIdx, sc.m4);
+
+    // 2. 内部 EvoPact HVX 手车 (仅 1 个 hvxFace PlaneGeometry，底盘/背箱/三相极柱合批入 dynInst!)
+    const truckGroup = new THREE.Group();
+    const truckWorkZ = 0.24;
+    const truckTestZ = 0.44;
+    const initRatio = initialVis.truckOffsetRatio || 0;
+    const initTruckZ = truckTestZ + (truckWorkZ - truckTestZ) * initRatio;
+    truckGroup.position.set(0, lowH + 0.04, initTruckZ);
+
+    const hvxCanvas = makeCanvas(384, 192);
+    const hvxTex = createCanvasTexture(hvxCanvas);
+    const hvxFaceMat = new THREE.MeshStandardMaterial({
+      map: hvxTex,
+      roughness: 0.44,
+      metalness: 0.25,
+      emissive: new THREE.Color(0x000000),
+      emissiveMap: hvxTex,
+      emissiveIntensity: 0
+    });
+    const hvxFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(seamW - 0.24, 0.28),
+      hvxFaceMat
     );
-    mechPlate.position.set(0, 0.32, 0.24);
-    truckGroup.add(mechPlate);
-
-    // 机械分合闸状态色块 (红合 I / 绿分 O) + 黄色储能旗标
-    const flagMat = new THREE.MeshBasicMaterial({ color: 0x16a34a });
-    const breakerFlag = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.03), flagMat);
-    breakerFlag.position.set(-0.12, 0.34, 0.275);
-    truckGroup.add(breakerFlag);
-
-    const springFlag = new THREE.Mesh(
-      new THREE.BoxGeometry(0.12, 0.08, 0.03),
-      new THREE.MeshBasicMaterial({ color: 0xfacc15 })
-    );
-    springFlag.position.set(0.12, 0.34, 0.275);
-    truckGroup.add(springFlag);
-
+    hvxFace.position.set(0, 0.232, 0.2705);
+    truckGroup.add(hvxFace);
     root.add(truckGroup);
 
-    // 3. 上部低压仪表室动态 Canvas 面板
-    const upperCanvas = makeCanvas(512, 410);
-    const upperTex = createCanvasTexture(upperCanvas);
-    const upperFront = new THREE.Mesh(
-      new THREE.PlaneGeometry(seamW - 0.01, topH - 0.01),
-      new THREE.MeshStandardMaterial({ map: upperTex, roughness: 0.42, metalness: 0.12 })
-    );
-    upperFront.position.set(0, lowH + midH + topH / 2, d / 2 + 0.008);
-    root.add(upperFront);
+    const dynTruck = {
+      baseY: lowH + 0.04,
+      chassisW: seamW - 0.18,
+      mechW: seamW - 0.24,
+      chassisIdx: dynInst.alloc("dyn_truck_chassis", assets.unitBoxGeom, assets.chassisMat, false),
+      mechBackIdx: dynInst.alloc("dyn_truck_dark", assets.unitBoxGeom, assets.darkSteelMat, false),
+      poleIdx: [
+        dynInst.alloc("dyn_truck_poles", assets.poleGeom, assets.poleMat, false),
+        dynInst.alloc("dyn_truck_poles", assets.poleGeom, assets.poleMat, false),
+        dynInst.alloc("dyn_truck_poles", assets.poleGeom, assets.poleMat, false)
+      ]
+    };
 
-    // 4. 中部可旋转开启前柜门 (左侧铰链 doorPivot，内置真透明玻璃观察窗！)
+    // 3. 合并前门 3D UV 浮雕网格 (1 DC + 1 张 768x900 贴图渲染上部低压门 + 全部 3D 凸起仪表面 + 下部电缆室!)
+    const frontCanvas = makeCanvas(768, 900);
+    const frontTex = createCanvasTexture(frontCanvas);
+    const cabFrontGeom = buildCabinetFrontReliefGeometry(seamW - 0.01, topH, lowH, midH, layout);
+    const cabFront = new THREE.Mesh(
+      cabFrontGeom,
+      new THREE.MeshStandardMaterial({ map: frontTex, roughness: 0.48, metalness: 0.12 })
+    );
+    cabFront.position.set(0, 0, frontFaceZ);
+    root.add(cabFront);
+
+    // LV 右上黑色 T 型翼片门锁把手 (+36mm 凸起，合批)
+    const hp = layout.handlePos;
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, hp.x, hp.y, frontFaceZ + 0.007, 0.032, 0.095, 0.014, 0x32363b);
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, hp.x, hp.y + 0.012, frontFaceZ + 0.022, 0.016, 0.022, 0.024, 0x32363b);
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, hp.x, hp.y - 0.01, frontFaceZ + 0.033, 0.022, 0.072, 0.012, 0x1e2227);
+
+    // 3A-3E. 凸起 3D 仪器外壳侧面实体 (保证斜视 +28mm / +13mm / +11mm / +10mm 立体凸起厚度，全部合批!)
+    if (layout.relay) {
+      const rl = layout.relay;
+      addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, rl.x, rl.y, frontFaceZ + rl.d / 2, rl.w, rl.h, rl.d, 0x2d3238);
+      addCabStatic("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, rl.x - 0.006, rl.y + rl.h * 0.395, frontFaceZ + rl.d + 0.002, 0.007, 0.007, 0.004, 0x22c55e);
+    }
+    if (layout.meter) {
+      const mt = layout.meter;
+      addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, mt.x, mt.y, frontFaceZ + mt.d / 2, mt.w, mt.h, mt.d, 0x3a3f45);
+    }
+    layout.analogMeters.forEach(function (am) {
+      addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, am.x, am.y, frontFaceZ + am.d / 2, am.w, am.h, am.d, 0x1e2227);
+    });
+    if (layout.cd40) {
+      const cd = layout.cd40;
+      addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, cd.x, cd.y, frontFaceZ + cd.d / 2, cd.w, cd.h, cd.d, 0xbec2c6);
+    }
+    layout.cvdUnits.forEach(function (cu) {
+      addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, cu.x, cu.y, frontFaceZ + 0.0055, cu.w, cu.h, 0.011, 0x22262b);
+    });
+
+    // 3B. 3 只凸起半球形指示灯 (金属灯圈静态合批 + 发光穹顶动态染色合批)
+    const lampIndices = {};
+    layout.lamps.forEach(function (lp) {
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMetalStdMat, lp.x, lp.y, frontFaceZ + 0.004, 0.016, 0.016, 0.008, 0xc8cdd2);
+      const domeIdx = dynInst.alloc("dyn_lamp_dome", assets.lampDomeGeom, assets.lampInstMat, true);
+      composeBoxMatrix(sc.m4b, lp.x, lp.y, frontFaceZ + 0.006, 1, 1, 1);
+      sc.m4.multiplyMatrices(rootWorldM4, sc.m4b);
+      dynInst.setMatrix("dyn_lamp_dome", domeIdx, sc.m4);
+      lampIndices[lp.key] = domeIdx;
+    });
+
+    // 3F. 凸起带钥匙 OPEN/0/CLOSE 手枪开关 + 各类旋钮 (静态底座合批，可旋转拨柄入 dynInst)
+    let dynPistol = null;
+    if (layout.pistol) {
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMatteStdMat, layout.pistol.x, layout.pistol.y, frontFaceZ + 0.006, 0.015, 0.015, 0.012, 0x1e2227);
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMetalStdMat, layout.pistol.x, layout.pistol.y - 0.028, frontFaceZ + 0.008, 0.0145, 0.0145, 0.01, 0x47505a);
+      dynPistol = {
+        x: layout.pistol.x,
+        y: layout.pistol.y,
+        baseZ: frontFaceZ + 0.014,
+        gripZ: 0.011,
+        gripW: 0.015,
+        gripH: 0.046,
+        gripD: 0.022,
+        ptrY: 0.012,
+        ptrZ: 0.023,
+        ptrW: 0.005,
+        ptrH: 0.018,
+        ptrD: 0.004,
+        gripIdx: dynInst.alloc("dyn_knob_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
+        ptrIdx: dynInst.alloc("dyn_knob_white", assets.unitBoxGeom, assets.whiteBarMat, false)
+      };
+    }
+
+    function addStaticKnob(pos, angleRad) {
+      const sinA = Math.sin(angleRad);
+      const cosA = Math.cos(angleRad);
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMatteStdMat, pos.x, pos.y, frontFaceZ + 0.006, 0.015, 0.015, 0.012, 0x1e2227);
+      addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, pos.x, pos.y, frontFaceZ + 0.02, 0.01, 0.032, 0.014, 0x1e2227, 0, 0, angleRad);
+      addCabStatic("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, pos.x - sinA * 0.006, pos.y + cosA * 0.006, frontFaceZ + 0.028, 0.004, 0.016, 0.003, 0xf8fafc, 0, 0, angleRad);
+    }
+
+    function allocDynKnob(pos) {
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMatteStdMat, pos.x, pos.y, frontFaceZ + 0.006, 0.015, 0.015, 0.012, 0x1e2227);
+      return {
+        x: pos.x,
+        y: pos.y,
+        baseZ: frontFaceZ + 0.013,
+        gripZ: 0.007,
+        gripW: 0.01,
+        gripH: 0.032,
+        gripD: 0.014,
+        ptrY: 0.006,
+        ptrZ: 0.015,
+        ptrW: 0.004,
+        ptrH: 0.016,
+        ptrD: 0.003,
+        gripIdx: dynInst.alloc("dyn_knob_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
+        ptrIdx: dynInst.alloc("dyn_knob_white", assets.unitBoxGeom, assets.whiteBarMat, false)
+      };
+    }
+
+    if (layout.localRemote) addStaticKnob(layout.localRemote, 0.55);
+    const dynVsiDol = layout.vsiDol ? allocDynKnob(layout.vsiDol) : null;
+    if (layout.aptKnob) addStaticKnob(layout.aptKnob, 0.35);
+    const dynMvLight = layout.mvLight ? allocDynKnob(layout.mvLight) : null;
+
+    if (layout.cbCloseBtn) {
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMetalStdMat, layout.cbCloseBtn.x, layout.cbCloseBtn.y, frontFaceZ + 0.006, 0.016, 0.016, 0.012, 0xc8cdd2);
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMatteStdMat, layout.cbCloseBtn.x, layout.cbCloseBtn.y, frontFaceZ + 0.014, 0.0115, 0.0115, 0.016, 0xdc2626);
+    }
+
+    // 3G. 凸起黄铜铰链试验连接片压板 (底座与铜柱合批，活动铜片入 dyn_brass_blade)
+    const testLinkEntries = {};
+    layout.testLinks.forEach(function (lk) {
+      addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, lk.x, lk.y, frontFaceZ + 0.0045, 0.032, 0.056, 0.009, 0x9e9a7a);
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMetalStdMat, lk.x, lk.y + 0.016, frontFaceZ + 0.013, 0.0042, 0.0042, 0.016, 0xc9af66);
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMetalStdMat, lk.x, lk.y - 0.016, frontFaceZ + 0.013, 0.0042, 0.0042, 0.016, 0xc9af66);
+
+      const initAng = lk.closed ? 0 : -0.88;
+      testLinkEntries[lk.id] = {
+        x: lk.x,
+        y: lk.y,
+        z: frontFaceZ + 0.017,
+        bladeIdx: dynInst.alloc("dyn_brass_blade", assets.unitBoxGeom, assets.brassMat, false),
+        currentAngle: initAng,
+        targetAngle: initAng
+      };
+    });
+
+    // 3H. 凸起发光模拟信号灯箱 (黑外壳静态合批，发光面入 6 个共享动态池 = 6 Draw Calls 覆盖全站!)
+    function allocSemaphore(x, y, isRound, poolRed, poolGreen, matRed, matGreen) {
+      if (isRound) {
+        addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMatteStdMat, x, y, frontFaceZ + 0.006, 0.0195, 0.0195, 0.012, 0x1e2227);
+      } else {
+        addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, x, y, frontFaceZ + 0.0065, 0.044, 0.044, 0.013, 0x1e2227);
+      }
+      const geom = isRound ? assets.semCircleGeom : assets.semSquareGeom;
+      const worldM4 = new THREE.Matrix4();
+      composeBoxMatrix(sc.m4b, x, y, frontFaceZ + 0.0136, 1, 1, 1);
+      worldM4.multiplyMatrices(rootWorldM4, sc.m4b);
+      return {
+        poolRed: poolRed,
+        poolGreen: poolGreen,
+        redIdx: dynInst.alloc(poolRed, geom, matRed, false),
+        greenIdx: dynInst.alloc(poolGreen, geom, matGreen, false),
+        worldM4: worldM4,
+        lastState: ""
+      };
+    }
+
+    const dynSem = {
+      truck: allocSemaphore(
+        layout.semaphores.x,
+        layout.semaphores.truckY,
+        false,
+        "dyn_sem_truck_red",
+        "dyn_sem_truck_green",
+        assets.semInstMats.truck_red,
+        assets.semInstMats.truck_green
+      ),
+      breaker: layout.semaphores.breakerY
+        ? allocSemaphore(
+            layout.semaphores.x,
+            layout.semaphores.breakerY,
+            false,
+            "dyn_sem_brk_red",
+            "dyn_sem_brk_green",
+            assets.semInstMats.breaker_red_vertical,
+            assets.semInstMats.breaker_green_horizontal
+          )
+        : null,
+      earth: layout.semaphores.earthY
+        ? allocSemaphore(
+            layout.semaphores.x,
+            layout.semaphores.earthY,
+            true,
+            "dyn_sem_earth_red",
+            "dyn_sem_earth_green",
+            assets.semInstMats.earth_red_vertical,
+            assets.semInstMats.earth_green_horizontal
+          )
+        : null
+    };
+
+    // 4. 中部可旋转开启 PIX 高压室前柜门 (仅 1 个 midDoorFace 镂空网格，门背/压条/玻璃/柱塞/摇孔/活门/螺柱/锁芯全入 dynInst!)
     const doorPivot = new THREE.Group();
     doorPivot.position.set(-seamW / 2, lowH, d / 2 + 0.004);
 
     const doorW = seamW;
-    const winH = 0.28;
-    const winY = 0.24; // 观察窗底边在门内高度
+    const winH = 0.26;
+    const winY = 0.24;
     const topDoorH = midH - (winY + winH);
     const botDoorH = winY;
-    const sideStileW = 0.14;
+    const sideStileW = 0.145;
+    const winW = doorW - sideStileW * 2;
+    const crankDoorX = initialVis.hasTwoOfOneLock ? 0.381 : 0.443;
 
-    const midTopCanvas = makeCanvas(512, 180);
-    const midTopTex = createCanvasTexture(midTopCanvas);
-    const midTopMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(doorW, topDoorH, 0.024),
-      [
-        steelMat,
-        steelMat,
-        steelMat,
-        steelMat,
-        new THREE.MeshStandardMaterial({ map: midTopTex, roughness: 0.44 }),
-        darkInteriorMat
-      ]
+    const midDoorCanvas = makeCanvas(768, 728);
+    const midDoorTex = createCanvasTexture(midDoorCanvas);
+    const midDoorFace = new THREE.Mesh(
+      assets.midDoorCutoutGeom,
+      new THREE.MeshStandardMaterial({ map: midDoorTex, roughness: 0.44, metalness: 0.2 })
     );
-    midTopMesh.position.set(doorW / 2, winY + winH + topDoorH / 2, 0.012);
-    doorPivot.add(midTopMesh);
+    if (Math.abs(doorW - 0.886) > 0.001) {
+      midDoorFace.scale.x = doorW / 0.886;
+    }
+    doorPivot.add(midDoorFace);
 
-    const midBotCanvas = makeCanvas(512, 130);
-    const midBotTex = createCanvasTexture(midBotCanvas);
-    const midBotMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(doorW, botDoorH, 0.024),
-      [
-        steelMat,
-        steelMat,
-        steelMat,
-        steelMat,
-        new THREE.MeshStandardMaterial({ map: midBotTex, roughness: 0.44 }),
-        darkInteriorMat
-      ]
-    );
-    midBotMesh.position.set(doorW / 2, botDoorH / 2, 0.012);
-    doorPivot.add(midBotMesh);
+    const dynDoor = {
+      pivotX: -seamW / 2,
+      pivotY: lowH,
+      pivotZ: d / 2 + 0.004,
+      doorW: doorW,
+      winY: winY,
+      winH: winH,
+      topDoorH: topDoorH,
+      botDoorH: botDoorH,
+      sideStileW: sideStileW,
+      winW: winW,
+      crankDoorX: crankDoorX,
+      backIdx: [
+        dynInst.alloc("dyn_door_dark", assets.unitBoxGeom, assets.darkInteriorMat, false),
+        dynInst.alloc("dyn_door_dark", assets.unitBoxGeom, assets.darkInteriorMat, false),
+        dynInst.alloc("dyn_door_dark", assets.unitBoxGeom, assets.darkInteriorMat, false),
+        dynInst.alloc("dyn_door_dark", assets.unitBoxGeom, assets.darkInteriorMat, false)
+      ],
+      gasketIdx: [
+        dynInst.alloc("dyn_door_rubber", assets.unitBoxGeom, assets.epdmRubberMat, false),
+        dynInst.alloc("dyn_door_rubber", assets.unitBoxGeom, assets.epdmRubberMat, false),
+        dynInst.alloc("dyn_door_rubber", assets.unitBoxGeom, assets.epdmRubberMat, false),
+        dynInst.alloc("dyn_door_rubber", assets.unitBoxGeom, assets.epdmRubberMat, false)
+      ],
+      glassIdx: dynInst.alloc("dyn_door_glass", assets.unitPlaneGeom, assets.glassMat, false),
+      plungerCollarIdx: initialVis.hasBreaker
+        ? dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false)
+        : null,
+      plungerBtnIdx: initialVis.hasBreaker
+        ? dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false)
+        : null,
+      crankSocketIdx: dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false),
+      crankHoleIdx: dynInst.alloc("dyn_door_cyl_black", assets.unitCylZGeom, assets.blackPlasticMat, false),
+      shutterFlapIdx: dynInst.alloc("dyn_door_box_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
+      shutterTabIdx: dynInst.alloc("dyn_door_box_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
+      studIdx: [
+        dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false),
+        dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false)
+      ],
+      camLockIdx: dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false),
+      camSlotIdx: dynInst.alloc("dyn_door_box_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
+      brassLockIdx: initialVis.hasTwoOfOneLock
+        ? dynInst.alloc("dyn_door_cyl_brass", assets.unitCylZGeom, assets.brassMat, false)
+        : null
+    };
 
-    const bezelMat = new THREE.MeshStandardMaterial({ color: 0x545960, roughness: 0.5 });
-    const leftStile = new THREE.Mesh(new THREE.BoxGeometry(sideStileW, winH, 0.024), bezelMat);
-    leftStile.position.set(sideStileW / 2, winY + winH / 2, 0.012);
-    doorPivot.add(leftStile);
-
-    const rightStile = new THREE.Mesh(new THREE.BoxGeometry(sideStileW, winH, 0.024), bezelMat);
-    rightStile.position.set(doorW - sideStileW / 2, winY + winH / 2, 0.012);
-    doorPivot.add(rightStile);
-
-    // 真实半透明深色防爆观察窗玻璃
-    const glassPane = new THREE.Mesh(
-      new THREE.PlaneGeometry(doorW - sideStileW * 2, winH),
-      new THREE.MeshStandardMaterial({
-        color: 0x94b8d8,
-        transparent: true,
-        opacity: 0.24,
-        roughness: 0.12,
-        metalness: 0.35,
-        side: THREE.DoubleSide
-      })
-    );
-    glassPane.position.set(doorW / 2, winY + winH / 2, 0.015);
-    doorPivot.add(glassPane);
-
-    // 门右侧金属锁柄
-    const latch = new THREE.Mesh(
-      new THREE.BoxGeometry(0.03, 0.14, 0.04),
-      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.65 })
-    );
-    latch.position.set(doorW - 0.055, midH * 0.48, 0.032);
-    doorPivot.add(latch);
-
-    // G04 / G12 专属 3D 物理「2选1措施锁」黄铜锁芯与可拔插金色钥匙
+    // 4D. G04 / G12 专属 3D 金色 2选1 钥匙 (仅 2 面柜拥有，且同一时刻仅 1 把可见)
     let keyMeshGroup = null;
     if (initialVis.hasTwoOfOneLock) {
-      const lockCylinder = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.022, 0.022, 0.03, 12),
-        new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.35, metalness: 0.78 })
-      );
-      lockCylinder.rotation.x = Math.PI / 2;
-      lockCylinder.position.set(doorW * 0.74, 0.13, 0.03);
-      doorPivot.add(lockCylinder);
-
       keyMeshGroup = new THREE.Group();
-      keyMeshGroup.position.set(doorW * 0.74, 0.13, 0.05);
-      const goldMat = new THREE.MeshStandardMaterial({
-        color: 0xfacc15,
-        emissive: 0x451a03,
-        roughness: 0.25,
-        metalness: 0.85
-      });
-      const keyShaft = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.045), goldMat);
+      keyMeshGroup.position.set(0.656, 0.13, 0.048);
+      const keyShaft = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.01, 0.042), assets.goldKeyMat);
       keyMeshGroup.add(keyShaft);
-      const keyBow = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.008, 8, 16), goldMat);
-      keyBow.position.z = 0.04;
+      const keyBow = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.007, 8, 16), assets.goldKeyMat);
+      keyBow.position.z = 0.036;
       keyMeshGroup.add(keyBow);
       doorPivot.add(keyMeshGroup);
     }
 
-    // G20 / BH06 专属 3D 红色 LOTO 挂锁 + 蓝色门锁挂锁
-    const lotoGroup = new THREE.Group();
-    const redLock = new THREE.Mesh(
-      new THREE.BoxGeometry(0.055, 0.075, 0.03),
-      new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 })
-    );
-    redLock.position.set(doorW * 0.5, 0.13, 0.042);
-    lotoGroup.add(redLock);
-
-    const blueLock = new THREE.Mesh(
-      new THREE.BoxGeometry(0.046, 0.065, 0.028),
-      new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.4 })
-    );
-    blueLock.position.set(doorW - 0.055, midH * 0.36, 0.048);
-    lotoGroup.add(blueLock);
-    lotoGroup.visible = Boolean(initialVis.lotoPadlocked);
-    doorPivot.add(lotoGroup);
+    // 4E. G20 / BH06 专属 3D 红/蓝 LOTO 挂锁 (仅退运闭锁柜创建，零额外开销)
+    let lotoGroup = null;
+    if (initialVis.lotoPadlocked || placement.cabId === "G20" || placement.cabId === "BH06") {
+      lotoGroup = new THREE.Group();
+      const redLock = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.07, 0.028), assets.lotoRedMat);
+      redLock.position.set(crankDoorX + 0.02, 0.12, 0.044);
+      lotoGroup.add(redLock);
+      const blueLock = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.062, 0.026), assets.lotoBlueMat);
+      blueLock.position.set(0.826, 0.355, 0.042);
+      lotoGroup.add(blueLock);
+      lotoGroup.visible = Boolean(initialVis.lotoPadlocked);
+      doorPivot.add(lotoGroup);
+    }
 
     root.add(doorPivot);
 
-    // 5. 下部电缆室动态 Canvas 面板 + 3D 接地刀轴 / 临时接地线挂牌
-    const lowerCanvas = makeCanvas(512, 230);
-    const lowerTex = createCanvasTexture(lowerCanvas);
-    const lowerFront = new THREE.Mesh(
-      new THREE.PlaneGeometry(seamW - 0.01, lowH - 0.01),
-      new THREE.MeshStandardMaterial({ map: lowerTex, roughness: 0.46 })
-    );
-    lowerFront.position.set(0, lowH / 2, d / 2 + 0.008);
-    root.add(lowerFront);
-
-    let earthLeverGroup = null;
+    // 5. 下部 ESW-1208 接地刀轴座(静态合批)与拨杆(动态染色合批)
+    let dynEarthLever = null;
     if (initialVis.hasEarth) {
-      earthLeverGroup = new THREE.Group();
-      earthLeverGroup.position.set(seamW * 0.3, lowH * 0.34, d / 2 + 0.028);
-      const shaft = new THREE.Mesh(
-        new THREE.BoxGeometry(0.028, 0.14, 0.028),
-        new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.4, metalness: 0.5 })
-      );
-      earthLeverGroup.add(shaft);
-      root.add(earthLeverGroup);
+      addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMetalStdMat, 0.2658, 0.252, frontFaceZ + 0.007, 0.023, 0.023, 0.014, 0x47505a);
+      dynEarthLever = {
+        x: 0.2658,
+        y: 0.252,
+        z: frontFaceZ + 0.018,
+        idx: dynInst.alloc("dyn_earth_lever", assets.unitBoxGeom, assets.earthLeverInstMat, true)
+      };
     }
 
     let groundWireGroup = null;
     if (initialVis.hasGroundWire) {
       groundWireGroup = new THREE.Group();
       const clampMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(0.18, 0.12, 0.05),
+        new THREE.BoxGeometry(0.16, 0.11, 0.044),
         new THREE.MeshStandardMaterial({ color: 0xeab308, emissive: 0x3f2600, roughness: 0.4 })
       );
-      clampMesh.position.set(seamW * 0.25, lowH * 0.36, d / 2 + 0.036);
+      clampMesh.position.set(0.2215, 0.2448, frontFaceZ + 0.026);
       groundWireGroup.add(clampMesh);
       const cableMesh = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.012, 0.012, 0.34, 8),
+        new THREE.CylinderGeometry(0.011, 0.011, 0.3, 8),
         new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.5 })
       );
-      cableMesh.position.set(seamW * 0.25, lowH * 0.14, d / 2 + 0.036);
+      cableMesh.position.set(0.2215, 0.1, frontFaceZ + 0.026);
       groundWireGroup.add(cableMesh);
       groundWireGroup.visible = Boolean(initialVis.groundWire);
       root.add(groundWireGroup);
     }
 
-    // 6. 透明整体点击碰撞体 (用于遮挡判断与柜体选中)
-    const hitProxy = new THREE.Mesh(
-      new THREE.BoxGeometry(w, h, d + 0.04),
-      new THREE.MeshBasicMaterial({
-        transparent: true,
-        opacity: 0,
-        depthWrite: false
-      })
-    );
+    // 6. 离屏射线碰撞代理层 (不加入 scene，0 Draw Call，支持按距离剔除与动态门/手车同步!)
+    const proxyCabRoot = new THREE.Group();
+    proxyCabRoot.position.set(placement.position.x, 0, placement.position.z);
+    proxyCabRoot.rotation.y = placement.rotationY || 0;
+
+    const proxyDoorPivot = new THREE.Group();
+    proxyDoorPivot.position.set(-seamW / 2, lowH, d / 2 + 0.004);
+    proxyCabRoot.add(proxyDoorPivot);
+
+    const proxyTruckGroup = new THREE.Group();
+    proxyTruckGroup.position.set(0, lowH + 0.04, initTruckZ);
+    proxyCabRoot.add(proxyTruckGroup);
+
+    const hitProxy = new THREE.Mesh(assets.unitBoxGeom);
     hitProxy.position.set(0, h / 2, 0);
+    hitProxy.scale.set(w, h, d + 0.04);
     hitProxy.userData.cabId = placement.cabId;
-    root.add(hitProxy);
+    proxyCabRoot.add(hitProxy);
+    sceneApp.cabinetHitProxies[placement.cabId] = hitProxy;
     sceneApp.interactableMeshes.push(hitProxy);
 
-    // 7. 柜面真实物理操作热点 (直接点击对应开关/摇车孔/接地刀/门锁/2选1锁芯/BZTLINK压板操作)
+    const cabHotspotsList = [];
+    sceneApp.cabinetHotspotProxies[placement.cabId] = cabHotspotsList;
+
+    // 7. 绑定全部 ALRoomLogic 物理操作热点 (仅放入离屏 proxyRoot，共享 unitBoxGeom，0 Draw Call!)
     const RL = window.ALRoomLogic;
     const initSnap =
       sceneApp.snapshot || (window.ALAppBridge ? window.ALAppBridge.getSnapshot() : null);
@@ -2269,30 +3830,11 @@
       const hotspots = RL.getCabinetHotspots(placement.cabId, initSnap.state, initSnap.derived);
       hotspots.forEach(function (hs) {
         const key = placement.cabId + ":" + hs.partId;
-        const boxGeom = new THREE.BoxGeometry(
-          hs.size.width,
-          hs.size.height,
-          hs.size.depth
-        );
-        const fillMat = new THREE.MeshBasicMaterial({
-          color: 0x38bdf8,
-          transparent: true,
-          opacity: 0,
-          depthWrite: false
-        });
-        const mesh = new THREE.Mesh(boxGeom, fillMat);
-        const borderMat = new THREE.LineBasicMaterial({
-          color: 0x38bdf8,
-          transparent: true,
-          opacity: 0.95
-        });
-        const border = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeom), borderMat);
-        border.visible = false;
-        mesh.add(border);
-
+        const mesh = new THREE.Mesh(assets.unitBoxGeom);
         const pos =
           hs.attachTo === "doorPivot" && hs.doorLocalPos ? hs.doorLocalPos : hs.localPos;
         mesh.position.set(pos.x, pos.y, pos.z);
+        mesh.scale.set(hs.size.width, hs.size.height, hs.size.depth);
         mesh.userData = {
           cabId: placement.cabId,
           partId: hs.partId,
@@ -2300,88 +3842,99 @@
         };
 
         if (hs.attachTo === "doorPivot") {
-          doorPivot.add(mesh);
+          proxyDoorPivot.add(mesh);
         } else {
-          root.add(mesh);
+          proxyCabRoot.add(mesh);
         }
+        cabHotspotsList.push(mesh);
         sceneApp.hotspotMeshes.push(mesh);
 
         const recEntry = {
           cabId: placement.cabId,
           partId: hs.partId,
-          meshes: [mesh],
-          borders: [border],
-          fillMats: [fillMat],
-          borderMats: [borderMat]
+          meshes: [mesh]
         };
 
-        // 柜门打开时允许直接点击露出的 3D HVX 手车本体执行摇进/摇出
         if (hs.partId === "truck") {
-          const innerGeom = new THREE.BoxGeometry(seamW - 0.24, 0.44, 0.1);
-          const innerFill = new THREE.MeshBasicMaterial({
-            color: 0x38bdf8,
-            transparent: true,
-            opacity: 0,
-            depthWrite: false
-          });
-          const innerMesh = new THREE.Mesh(innerGeom, innerFill);
-          const innerBorderMat = new THREE.LineBasicMaterial({
-            color: 0x38bdf8,
-            transparent: true,
-            opacity: 0.95
-          });
-          const innerBorder = new THREE.LineSegments(
-            new THREE.EdgesGeometry(innerGeom),
-            innerBorderMat
-          );
-          innerBorder.visible = false;
-          innerMesh.add(innerBorder);
+          const innerMesh = new THREE.Mesh(assets.unitBoxGeom);
           innerMesh.position.set(0, 0.32, 0.28);
+          innerMesh.scale.set(seamW - 0.24, 0.44, 0.1);
           innerMesh.userData = {
             cabId: placement.cabId,
             partId: "truck",
             hotspotKey: key
           };
-          truckGroup.add(innerMesh);
+          proxyTruckGroup.add(innerMesh);
+          cabHotspotsList.push(innerMesh);
           sceneApp.hotspotMeshes.push(innerMesh);
           recEntry.meshes.push(innerMesh);
-          recEntry.borders.push(innerBorder);
-          recEntry.fillMats.push(innerFill);
-          recEntry.borderMats.push(innerBorderMat);
         }
 
         sceneApp.hotspotRecords[key] = recEntry;
       });
     }
 
+    sceneApp.proxyRoot.add(proxyCabRoot);
     sceneApp.scene.add(root);
+
+    const initPistolAngle =
+      initialVis.knobs && typeof initialVis.knobs.pistolAngleRad === "number"
+        ? -initialVis.knobs.pistolAngleRad
+        : 0;
+    const initMvAngle = initialVis.mvLightOn ? -0.68 : 0.68;
+    const initVsiAngle =
+      initialVis.knobs && initialVis.knobs.vsiDolMode === "VSI" ? 0.55 : -0.55;
 
     const rec = {
       cabId: placement.cabId,
       placement: placement,
+      layout: layout,
       root: root,
-      upperCanvas: upperCanvas,
-      upperTex: upperTex,
-      midTopCanvas: midTopCanvas,
-      midTopTex: midTopTex,
-      midBotCanvas: midBotCanvas,
-      midBotTex: midBotTex,
-      lowerCanvas: lowerCanvas,
-      lowerTex: lowerTex,
+      rootWorldM4: rootWorldM4,
+      proxyCabRoot: proxyCabRoot,
+      proxyDoorPivot: proxyDoorPivot,
+      proxyTruckGroup: proxyTruckGroup,
+      frontCanvas: frontCanvas,
+      frontTex: frontTex,
+      midDoorCanvas: midDoorCanvas,
+      midDoorTex: midDoorTex,
+      hvxCanvas: hvxCanvas,
+      hvxTex: hvxTex,
+      hvxFaceMat: hvxFaceMat,
       doorPivot: doorPivot,
       truckGroup: truckGroup,
       truckWorkZ: truckWorkZ,
       truckTestZ: truckTestZ,
-      breakerFlag: breakerFlag,
-      busGlowBar: busGlowBar,
       keyMeshGroup: keyMeshGroup,
       lotoGroup: lotoGroup,
-      earthLeverGroup: earthLeverGroup,
       groundWireGroup: groundWireGroup,
+      mvLightOn: Boolean(initialVis.mvLightOn),
+      mechTripTimer: 0,
+      currentShutterAngle: 0,
+      dyn: {
+        mvLampBarIdx: mvLampBarIdx,
+        busGlowBarIdx: busGlowBarIdx,
+        lamps: lampIndices,
+        semaphores: dynSem,
+        pistol: dynPistol,
+        vsiDol: dynVsiDol,
+        mvLight: dynMvLight,
+        testLinks: testLinkEntries,
+        earthLever: dynEarthLever,
+        door: dynDoor,
+        truck: dynTruck
+      },
       targetDoorAngle: initialVis.doorOpen ? -initialVis.doorAngleRad : 0,
       currentDoorAngle: initialVis.doorOpen ? -initialVis.doorAngleRad : 0,
       targetTruckRatio: initialVis.truckOffsetRatio || 0,
       currentTruckRatio: initialVis.truckOffsetRatio || 0,
+      targetPistolAngle: initPistolAngle,
+      currentPistolAngle: initPistolAngle,
+      targetMvAngle: initMvAngle,
+      currentMvAngle: initMvAngle,
+      vsiDolAngle: initVsiAngle,
+      targetEarthAngle: initialVis.earth === "closed" ? Math.PI / 2 : 0,
+      currentEarthAngle: initialVis.earth === "closed" ? Math.PI / 2 : 0,
       lastSignature: ""
     };
 
@@ -2390,6 +3943,11 @@
   }
 
   function makeVisualSignature(vis) {
+    const linksSig = Array.isArray(vis.testLinks)
+      ? vis.testLinks.map(function (l) { return l.id + ":" + (l.closed ? 1 : 0); }).join(",")
+      : "";
+    const env = vis.envSensor || {};
+    const tel = vis.telemetry || {};
     return [
       vis.busLive ? 1 : 0,
       vis.feederLive ? 1 : 0,
@@ -2399,44 +3957,113 @@
       vis.earth || "-",
       vis.groundWire ? 1 : 0,
       vis.bztLink ? 1 : 0,
+      vis.mvLightOn ? 1 : 0,
+      vis.opsCountText || "00093",
       vis.vsi1KeyHolder || "-",
       vis.doorOpen ? 1 : 0,
       vis.lotoPadlocked ? 1 : 0,
       vis.magneticPlacard ? vis.magneticPlacard.text + vis.magneticPlacard.color : "",
-      vis.telemetry.voltageKv,
-      vis.telemetry.currentA,
-      vis.telemetry.freqHz,
-      vis.telemetry.statusLine,
-      vis.stateBadgeText
+      linksSig,
+      env.tempC || "",
+      env.humidityPct || "",
+      tel.phaseVoltageV || "",
+      tel.voltageKv || "",
+      tel.currentA || "",
+      tel.powerKw || "",
+      tel.freqHz || "",
+      tel.statusLine || "",
+      vis.stateBadgeText || ""
     ].join("|");
   }
 
   function applyCabinetVisual(rec, vis, immediate) {
-    // 平滑目标动画参数
+    const dyn = sceneApp.dynInst;
+    const sc = getScratch();
+
+    // 1. 门体、手车、手枪开关、照明旋钮、铜压板与接地刀平滑目标参数
     rec.targetDoorAngle = vis.doorOpen ? -(vis.doorAngleRad || 1.32) : 0;
     rec.targetTruckRatio = vis.truckOffsetRatio || 0;
+    rec.targetPistolAngle =
+      vis.knobs && typeof vis.knobs.pistolAngleRad === "number"
+        ? -vis.knobs.pistolAngleRad
+        : vis.breaker === "closed"
+        ? -0.52
+        : 0.52;
+    rec.targetMvAngle = vis.mvLightOn ? -0.68 : 0.68;
+    rec.targetEarthAngle = vis.earth === "closed" ? Math.PI / 2 : 0;
+    rec.mvLightOn = Boolean(vis.mvLightOn);
+
     if (immediate) {
       rec.currentDoorAngle = rec.targetDoorAngle;
       rec.currentTruckRatio = rec.targetTruckRatio;
+      rec.currentPistolAngle = rec.targetPistolAngle;
+      rec.currentMvAngle = rec.targetMvAngle;
+      rec.currentEarthAngle = rec.targetEarthAngle;
       rec.doorPivot.rotation.y = rec.currentDoorAngle;
-      rec.truckGroup.position.z =
-        rec.truckTestZ + (rec.truckWorkZ - rec.truckTestZ) * rec.currentTruckRatio;
+      rec.proxyDoorPivot.rotation.y = rec.currentDoorAngle;
+      const tz = rec.truckTestZ + (rec.truckWorkZ - rec.truckTestZ) * rec.currentTruckRatio;
+      rec.truckGroup.position.z = tz;
+      rec.proxyTruckGroup.position.z = tz;
+      if (rec.proxyCabRoot && rec.proxyCabRoot.parent) {
+        rec.proxyDoorPivot.updateMatrixWorld(true);
+        rec.proxyTruckGroup.updateMatrixWorld(true);
+      }
+      updateDoorInstances(rec);
+      updateTruckInstances(rec);
+      if (rec.dyn.pistol) updateRotaryKnobInstance(rec, rec.dyn.pistol, rec.currentPistolAngle);
+      if (rec.dyn.mvLight) updateRotaryKnobInstance(rec, rec.dyn.mvLight, rec.currentMvAngle);
+      if (rec.dyn.earthLever) updateEarthLeverInstance(rec, rec.currentEarthAngle);
     }
 
-    // 实时 3D 机械部件显隐与色块更新
-    if (rec.breakerFlag) {
-      const col = vis.hasBreaker
-        ? vis.breaker === "closed"
-          ? 0xef4444
-          : 0x22c55e
-        : vis.truck === "work"
-        ? 0xef4444
-        : 0xf59e0b;
-      rec.breakerFlag.material.color.setHex(col);
+    // 2. 实时 3D 指示灯 (动态 InstancedMesh 逐实例颜色更新)
+    const lamps = vis.pilotLamps || {
+      cbClose: vis.breaker === "closed",
+      cbOpen: vis.breaker === "open",
+      cbCharged: Boolean(vis.busLive)
+    };
+    if (dyn) {
+      if (rec.dyn.lamps.cbClose !== undefined) {
+        dyn.setColorHex("dyn_lamp_dome", rec.dyn.lamps.cbClose, lamps.cbClose ? 0xff2828 : 0x3a1214);
+      }
+      if (rec.dyn.lamps.cbOpen !== undefined) {
+        dyn.setColorHex("dyn_lamp_dome", rec.dyn.lamps.cbOpen, lamps.cbOpen ? 0x00e65b : 0x0e2a19);
+      }
+      if (rec.dyn.lamps.cbCharged !== undefined) {
+        dyn.setColorHex("dyn_lamp_dome", rec.dyn.lamps.cbCharged, lamps.cbCharged ? 0xe6f4ff : 0x2b3440);
+      }
+
+      if (rec.dyn.vsiDol) {
+        const vsiAng = vis.knobs && vis.knobs.vsiDolMode === "VSI" ? 0.55 : -0.55;
+        if (immediate || vsiAng !== rec.vsiDolAngle) {
+          rec.vsiDolAngle = vsiAng;
+          updateRotaryKnobInstance(rec, rec.dyn.vsiDol, vsiAng);
+        }
+      }
+
+      if (Array.isArray(vis.testLinks)) {
+        vis.testLinks.forEach(function (lk) {
+          const entry = rec.dyn.testLinks[lk.id];
+          if (!entry) return;
+          entry.targetAngle = lk.closed ? 0 : -0.88;
+          if (immediate) {
+            entry.currentAngle = entry.targetAngle;
+            updateBrassBladeInstance(rec, entry, entry.currentAngle);
+          }
+        });
+      }
+
+      // 柜内照明灯条与母线带电条
+      dyn.setColorHex("dyn_bar", rec.dyn.mvLampBarIdx, rec.mvLightOn ? 0xfff3c4 : 0x333c48);
+      dyn.setColorHex("dyn_bar", rec.dyn.busGlowBarIdx, vis.busLive ? 0xdc2626 : 0x334155);
+
+      if (rec.dyn.earthLever) {
+        dyn.setColorHex("dyn_earth_lever", rec.dyn.earthLever.idx, vis.earth === "closed" ? 0xf59e0b : 0x1e242b);
+      }
     }
 
-    if (rec.busGlowBar) {
-      rec.busGlowBar.material.color.setHex(vis.busLive ? 0xdc2626 : 0x334155);
+    if (rec.hvxFaceMat) {
+      rec.hvxFaceMat.emissive.setHex(rec.mvLightOn ? 0xfff1cc : 0x000000);
+      rec.hvxFaceMat.emissiveIntensity = rec.mvLightOn ? 0.42 : 0;
     }
 
     if (rec.keyMeshGroup) {
@@ -2447,31 +4074,49 @@
       rec.lotoGroup.visible = Boolean(vis.lotoPadlocked);
     }
 
-    if (rec.earthLeverGroup) {
-      rec.earthLeverGroup.rotation.z = vis.earth === "closed" ? Math.PI / 2 : 0;
-      rec.earthLeverGroup.children[0].material.color.setHex(
-        vis.earth === "closed" ? 0xf59e0b : 0x111827
-      );
-    }
-
     if (rec.groundWireGroup) {
       rec.groundWireGroup.visible = Boolean(vis.groundWire);
     }
 
-    // 仅当文字/灯光/仪表状态发生实际变化时才重绘 CanvasTexture (保障稳定 60FPS)
+    // 3. 仅当状态签名发生变化时重绘该柜 CanvasTexture 并切换信号灯箱实例 (增量统计 textureRedraws!)
     const sig = makeVisualSignature(vis);
     if (sig === rec.lastSignature) return;
+    const isInitialPaint = rec.lastSignature === "";
     rec.lastSignature = sig;
+    if (!isInitialPaint) {
+      sceneApp.perf.textureRedraws += 1;
+    }
 
-    paintPixUpperCanvas(rec.upperCanvas, vis);
-    paintPixMiddleTopCanvas(rec.midTopCanvas, vis);
-    paintPixMiddleBottomCanvas(rec.midBotCanvas, vis);
-    paintPixLowerCanvas(rec.lowerCanvas, vis);
+    // 切换 6 个共享信号灯箱动态实例池 (仅显示当前状态对应的 1 个实例)
+    const sem = vis.semaphores || {
+      truck: vis.truck === "work" ? "red" : "green",
+      breaker: vis.hasBreaker ? (vis.breaker === "closed" ? "red_vertical" : "green_horizontal") : null,
+      earth: vis.hasEarth ? (vis.earth === "closed" ? "red_vertical" : "green_horizontal") : null
+    };
+    function applySemState(sRec, isRed) {
+      if (!sRec || !dyn) return;
+      const st = isRed ? "R" : "G";
+      if (!immediate && sRec.lastState === st) return;
+      sRec.lastState = st;
+      dyn.setMatrix(sRec.poolRed, sRec.redIdx, isRed ? sRec.worldM4 : sc.zeroM4);
+      dyn.setMatrix(sRec.poolGreen, sRec.greenIdx, isRed ? sc.zeroM4 : sRec.worldM4);
+    }
+    applySemState(rec.dyn.semaphores.truck, sem.truck === "red");
+    if (rec.dyn.semaphores.breaker && sem.breaker) {
+      applySemState(rec.dyn.semaphores.breaker, sem.breaker === "red_vertical");
+    }
+    if (rec.dyn.semaphores.earth && sem.earth) {
+      applySemState(rec.dyn.semaphores.earth, sem.earth === "red_vertical");
+    }
 
-    rec.upperTex.needsUpdate = true;
-    rec.midTopTex.needsUpdate = true;
-    rec.midBotTex.needsUpdate = true;
-    rec.lowerTex.needsUpdate = true;
+    paintCabinetFrontCanvas(rec.frontCanvas, vis, rec.layout);
+    rec.frontTex.needsUpdate = true;
+
+    paintPixMiddleDoorCanvas(rec.midDoorCanvas, vis);
+    rec.midDoorTex.needsUpdate = true;
+
+    paintHvxFasciaCanvas(rec.hvxCanvas, vis);
+    rec.hvxTex.needsUpdate = true;
   }
 
   // ==================== 引导目标信标与选中/悬停指示框 ====================
@@ -2566,6 +4211,29 @@
     floorHovMesh.visible = false;
     scene.add(floorHovMesh);
     sceneApp.floorHoverMarker = floorHovMesh;
+
+    // 6. 全局唯一复用热点悬停高亮框 (替代 144 个独立不可见网格，省 144 Draw Calls!)
+    const assets = getSharedCabinetAssets();
+    const hovFillMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false
+    });
+    const hovEdgeMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.95
+    });
+    const hovBox = new THREE.Mesh(assets.unitBoxGeom, hovFillMat);
+    const hovEdges = new THREE.LineSegments(new THREE.EdgesGeometry(assets.unitBoxGeom), hovEdgeMat);
+    hovBox.add(hovEdges);
+    hovBox.visible = false;
+    hovBox.renderOrder = 8;
+    scene.add(hovBox);
+    sceneApp.hoverOutlineMesh = hovBox;
+    sceneApp.hoverOutlineMat = hovFillMat;
+    sceneApp.hoverOutlineEdgeMat = hovEdgeMat;
   }
 
   function positionFrontBar(mesh, placement, offsetOut) {
@@ -2617,11 +4285,16 @@
     const initW = Math.max(320, Math.floor(rect.width || 960));
     const initH = Math.max(320, Math.floor(rect.height || 610));
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const isCoarseMobile = Boolean(
+      (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
+        window.innerWidth <= 900
+    );
+    const dprCap = isCoarseMobile ? 1.25 : 1.5;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     renderer.setSize(initW, initH, false);
     renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 1.08;
 
     dom.canvasHost.innerHTML = "";
     dom.canvasHost.appendChild(renderer.domElement);
@@ -2633,33 +4306,23 @@
     const camera = new THREE.PerspectiveCamera(62, initW / initH, 0.08, 70);
     camera.rotation.order = "YXZ";
 
-    // 明亮均衡的变电站工业照明 (半球天光 + 双主平行光 + 走廊分段点光)
-    const hemi = new THREE.HemisphereLight(0xf8fbff, 0x626c78, 0.92);
+    // 精简高效工业照明 (activeLights <= 3: 1 Hemisphere + 1 Directional + 1 池化柜内暖光 PointLight)
+    const hemi = new THREE.HemisphereLight(0xf8fbff, 0x6b7582, 1.14);
     scene.add(hemi);
 
-    const dir1 = new THREE.DirectionalLight(0xffffff, 0.52);
+    const dir1 = new THREE.DirectionalLight(0xffffff, 0.66);
     dir1.position.set(4, 10, 6);
     scene.add(dir1);
 
-    const dir2 = new THREE.DirectionalLight(0xeef6ff, 0.34);
-    dir2.position.set(-5, 8, -8);
-    scene.add(dir2);
-
-    [
-      [0, 4.1, 10.5, 0.42, 16],
-      [0, 4.1, 1.5, 0.42, 16],
-      [0, 4.1, -7.0, 0.42, 16],
-      [-0.35, 4.0, -13.2, 0.46, 15]
-    ].forEach(function (cfgL) {
-      const pt = new THREE.PointLight(0xf5f9ff, cfgL[3], cfgL[4], 1.4);
-      pt.position.set(cfgL[0], cfgL[1], cfgL[2]);
-      scene.add(pt);
-    });
+    const pooledMvLight = new THREE.PointLight(0xffe9b8, 0, 2.4, 1.7);
+    scene.add(pooledMvLight);
 
     sceneApp.renderer = renderer;
     sceneApp.scene = scene;
     sceneApp.camera = camera;
     sceneApp.raycaster = new THREE.Raycaster();
+    sceneApp.pooledMvPointLight = pooledMvLight;
+    sceneApp.activeLightCount = 2;
     sceneApp.roomConfig = RL.getRoomConfig();
     sceneApp.placements = RL.getCabinetPlacements();
 
@@ -2672,8 +4335,14 @@
     sceneApp.targetPitchRad = sceneApp.pitchRad;
     syncCameraTransform();
 
-    buildHallArchitecture(scene, sceneApp.roomConfig);
-    buildRoomProps(scene, sceneApp.roomConfig);
+    // 构建静态合批器、动态实例池与离屏射线代理根
+    const batcher = createInstancedBatcher();
+    const dynInst = createDynamicInstanceManager();
+    sceneApp.dynInst = dynInst;
+    sceneApp.proxyRoot = new THREE.Group();
+
+    buildHallArchitecture(scene, sceneApp.roomConfig, batcher);
+    buildRoomProps(scene, sceneApp.roomConfig, batcher);
     createMarkers(scene);
 
     // 创建全部 28 面 10kV / VSI 可交互开关柜
@@ -2696,8 +4365,14 @@
             telemetry: { voltageKv: "0.0", unitV: "kV", currentA: "0", freqHz: "0.0", powerKw: "0", statusLine: "", tone: "dead" },
             stateBadgeText: ""
           };
-      sceneApp.cabinetRecords[p.cabId] = createInteractiveCabinet(p, vis);
+      sceneApp.cabinetRecords[p.cabId] = createInteractiveCabinet(p, vis, batcher, dynInst);
     });
+
+    // 提交全部 InstancedMesh 至场景并一次性构建离屏射线世界矩阵
+    batcher.flush(scene);
+    dynInst.flush(scene);
+    sceneApp.proxyRoot.updateMatrixWorld(true);
+    updatePooledMvPointLight();
 
     // 自适应容器缩放监听
     if (typeof ResizeObserver !== "undefined") {
@@ -2727,6 +4402,7 @@
     sceneApp.camera.aspect = w / h;
     sceneApp.camera.updateProjectionMatrix();
     sceneApp.renderer.setSize(w, h, false);
+    sceneApp.perf.lastRaySig = "";
   }
 
   function syncCameraTransform() {
@@ -2744,6 +4420,7 @@
     sceneApp.camera.rotation.y = sceneApp.yawRad;
     sceneApp.camera.rotation.x = sceneApp.pitchRad;
     sceneApp.camera.rotation.z = 0;
+    sceneApp.camera.updateMatrixWorld();
   }
 
   // ==================== 状态同步与 HUD 渲染 ====================
@@ -2751,6 +4428,7 @@
   function syncSceneFromSnapshot(snapshot) {
     if (!snapshot) return;
     sceneApp.snapshot = snapshot;
+    sceneApp.snapshotRev += 1;
     const RL = window.ALRoomLogic;
     if (!RL) return;
 
@@ -2780,6 +4458,9 @@
     } else {
       stopRenderLoop();
       exitPointerLockIfActive();
+      if (sceneApp.blueprint.open) {
+        setBlueprintState(false, false);
+      }
       if (sceneApp.expanded || getFullscreenElement()) {
         exitFullscreenMode();
       }
@@ -2797,6 +4478,8 @@
         const vis = RL.getCabinetVisualState(p.cabId, snapshot.state, snapshot.derived, ctx);
         if (vis) applyCabinetVisual(rec, vis, false);
       });
+
+      updatePooledMvPointLight();
 
       // 更新 1# / 2# 施耐德 ATV 1200C-S 变频器实时频率 HMI
       sceneApp.vfdHmiUpdaters.forEach(function (u) {
@@ -2854,8 +4537,126 @@
       }
     }
 
-    // 3. 同步极简覆盖提示 (仅手持 2选1 钥匙时显示右上角提示条)
+    // 3. 同步极简覆盖提示与手持实时图纸 (仅当图纸举起时才更新，放下时 0ms 开销!)
     renderMinimalOverlay(snapshot);
+    if (sceneApp.blueprint.open) {
+      refreshHandheldBlueprint(false);
+    }
+  }
+
+  // ==================== 第一视角手持实时一次图 (工业写字板) ====================
+
+  function refreshHandheldBlueprint(force) {
+    if (!sceneApp.blueprint.open) return;
+    const dom = getDom();
+    if (!dom.handSldSvg) return;
+    const RL = window.ALRoomLogic;
+    const bridge = window.ALAppBridge;
+    const playerCabId =
+      RL && typeof RL.getNearestCabinetId === "function"
+        ? RL.getNearestCabinetId(sceneApp.playerPos, 4.0)
+        : null;
+
+    const renderKey =
+      sceneApp.snapshotRev +
+      "|" +
+      (playerCabId || "") +
+      "|" +
+      (sceneApp.blueprint.zoomed ? 1 : 0);
+
+    if (dom.bpLocBadge && (force || playerCabId !== sceneApp.blueprint.playerCabId)) {
+      if (playerCabId) {
+        const pl = RL && typeof RL.getCabinetPlacement === "function" ? RL.getCabinetPlacement(playerCabId) : null;
+        const shortLbl = pl && pl.shortName ? " " + pl.shortName : "";
+        dom.bpLocBadge.textContent = "当前位置 · " + playerCabId + shortLbl;
+      } else {
+        dom.bpLocBadge.textContent = "当前位置 · 主通道";
+      }
+    }
+
+    sceneApp.blueprint.playerCabId = playerCabId;
+
+    if (!force && renderKey === sceneApp.blueprint.lastRenderSig) {
+      return;
+    }
+    sceneApp.blueprint.lastRenderSig = renderKey;
+
+    if (bridge && typeof bridge.renderLiveSldInto === "function") {
+      bridge.renderLiveSldInto(dom.handSldSvg, {
+        playerCabId: playerCabId,
+        interactive: Boolean(sceneApp.blueprint.zoomed),
+        derived: sceneApp.snapshot ? sceneApp.snapshot.derived : undefined,
+        force: Boolean(force)
+      });
+    }
+  }
+
+  function setBlueprintState(open, zoomed) {
+    const nextOpen = Boolean(open);
+    const nextZoomed = Boolean(nextOpen && zoomed);
+    const modeChanged =
+      sceneApp.blueprint.open !== nextOpen || sceneApp.blueprint.zoomed !== nextZoomed;
+
+    sceneApp.blueprint.open = nextOpen;
+    sceneApp.blueprint.zoomed = nextZoomed;
+
+    const dom = getDom();
+    if (dom.handBlueprint) {
+      dom.handBlueprint.hidden = !nextOpen;
+      dom.handBlueprint.classList.toggle("is-half", nextOpen && !nextZoomed);
+      dom.handBlueprint.classList.toggle("is-zoomed", nextOpen && nextZoomed);
+      if (!nextOpen || nextZoomed) {
+        dom.handBlueprint.style.setProperty("--bp-sway-x", "0px");
+        dom.handBlueprint.style.setProperty("--bp-sway-y", "0px");
+      }
+    }
+    if (dom.blueprintBtn) {
+      dom.blueprintBtn.setAttribute("aria-pressed", nextOpen ? "true" : "false");
+      dom.blueprintBtn.classList.toggle("is-active", nextOpen);
+    }
+    if (dom.mobileBpBtn) {
+      dom.mobileBpBtn.setAttribute("aria-pressed", nextOpen ? "true" : "false");
+      dom.mobileBpBtn.classList.toggle("is-active", nextOpen);
+    }
+    if (dom.bpZoomBtn) {
+      dom.bpZoomBtn.textContent = nextZoomed ? "半举对照" : "放大细看";
+    }
+    if (dom.bpPaper) {
+      dom.bpPaper.setAttribute(
+        "title",
+        nextZoomed ? "点击图上柜体可同步选中对应控制区" : "点击图纸可放大细看"
+      );
+    }
+
+    if (nextOpen && nextZoomed && sceneApp.pointerLocked) {
+      exitPointerLockIfActive();
+    }
+
+    if (nextOpen) {
+      refreshHandheldBlueprint(true);
+    } else if (modeChanged) {
+      sceneApp.blueprint.lastRenderSig = "";
+    }
+
+    return {
+      open: sceneApp.blueprint.open,
+      zoomed: sceneApp.blueprint.zoomed,
+      mode: !nextOpen ? "closed" : nextZoomed ? "zoomed" : "half",
+      playerCabId: sceneApp.blueprint.playerCabId
+    };
+  }
+
+  function toggleBlueprint() {
+    if (sceneApp.blueprint.open) {
+      return setBlueprintState(false, false);
+    }
+    return setBlueprintState(true, false);
+  }
+
+  function setBlueprintMode(mode) {
+    if (mode === "zoomed") return setBlueprintState(true, true);
+    if (mode === "half") return setBlueprintState(true, false);
+    return setBlueprintState(false, false);
   }
 
   function renderMinimalOverlay(snapshot) {
@@ -3044,10 +4845,41 @@
     }
   }
 
-  function raycastCabinetAtNdc(ndcX, ndcY) {
+  function collectNearbyProxies(maxDist) {
+    const RL = window.ALRoomLogic;
+    const nearHits = sceneApp._nearHitList;
+    const nearHs = sceneApp._nearHsList;
+    nearHits.length = 0;
+    nearHs.length = 0;
+
+    if (RL && typeof RL.getNearbyCabinetIds === "function") {
+      const ids = RL.getNearbyCabinetIds(sceneApp.playerPos, maxDist || 4.8);
+      for (let i = 0; i < ids.length; i++) {
+        const cid = ids[i];
+        const hp = sceneApp.cabinetHitProxies[cid];
+        if (hp) nearHits.push(hp);
+        const hlist = sceneApp.cabinetHotspotProxies[cid];
+        if (hlist) {
+          for (let j = 0; j < hlist.length; j++) {
+            nearHs.push(hlist[j]);
+          }
+        }
+      }
+      return { hits: nearHits, hotspots: nearHs };
+    }
+
+    return {
+      hits: sceneApp.interactableMeshes,
+      hotspots: sceneApp.hotspotMeshes
+    };
+  }
+
+  function raycastCabinetAtNdc(ndcX, ndcY, maxCullDist) {
     if (!sceneApp.camera || !sceneApp.raycaster) return null;
+    const cands = collectNearbyProxies(maxCullDist || 5.6);
+    if (cands.hits.length === 0) return null;
     sceneApp.raycaster.setFromCamera({ x: ndcX, y: ndcY }, sceneApp.camera);
-    const hits = sceneApp.raycaster.intersectObjects(sceneApp.interactableMeshes, false);
+    const hits = sceneApp.raycaster.intersectObjects(cands.hits, false);
     if (hits.length > 0 && hits[0].distance <= INTERACT_MAX_DIST + 2.5) {
       return {
         cabId: hits[0].object.userData.cabId,
@@ -3061,12 +4893,14 @@
     if (!sceneApp.camera || !sceneApp.raycaster || sceneApp.hotspotMeshes.length === 0) {
       return null;
     }
+    const cands = collectNearbyProxies(4.8);
+    if (cands.hotspots.length === 0) return null;
     sceneApp.raycaster.setFromCamera({ x: ndcX, y: ndcY }, sceneApp.camera);
-    const hits = sceneApp.raycaster.intersectObjects(sceneApp.hotspotMeshes, false);
+    const hits = sceneApp.raycaster.intersectObjects(cands.hotspots, false);
     if (hits.length === 0 || hits[0].distance > INTERACT_MAX_DIST) return null;
 
     const top = hits[0];
-    const cabHit = raycastCabinetAtNdc(ndcX, ndcY);
+    const cabHit = raycastCabinetAtNdc(ndcX, ndcY, 4.8);
     // 禁止隔柜穿墙点击背面柜体上的操作热点
     if (
       cabHit &&
@@ -3096,21 +4930,18 @@
   }
 
   function setHoveredHotspotHighlight(key, tone) {
-    if (sceneApp.hoveredHotspotKey && sceneApp.hoveredHotspotKey !== key) {
-      const prev = sceneApp.hotspotRecords[sceneApp.hoveredHotspotKey];
-      if (prev) {
-        prev.fillMats.forEach(function (m) {
-          m.opacity = 0;
-        });
-        prev.borders.forEach(function (b) {
-          b.visible = false;
-        });
-      }
-    }
     sceneApp.hoveredHotspotKey = key || null;
-    if (!key) return;
+    const box = sceneApp.hoverOutlineMesh;
+    if (!box) return;
+    if (!key) {
+      box.visible = false;
+      return;
+    }
     const rec = sceneApp.hotspotRecords[key];
-    if (!rec) return;
+    if (!rec || !rec.meshes || rec.meshes.length === 0) {
+      box.visible = false;
+      return;
+    }
 
     const colorHex =
       tone === "live"
@@ -3120,21 +4951,28 @@
         : tone === "dead"
         ? 0x94a3b8
         : 0x38bdf8;
-    rec.fillMats.forEach(function (m) {
-      m.color.setHex(colorHex);
-      m.opacity = 0.22;
-    });
-    rec.borderMats.forEach(function (m) {
-      m.color.setHex(colorHex);
-    });
-    rec.borders.forEach(function (b) {
-      b.visible = true;
-    });
+    if (sceneApp.hoverOutlineMat) {
+      sceneApp.hoverOutlineMat.color.setHex(colorHex);
+    }
+    if (sceneApp.hoverOutlineEdgeMat) {
+      sceneApp.hoverOutlineEdgeMat.color.setHex(colorHex);
+    }
+
+    const sc = getScratch();
+    const proxy = rec.meshes[0];
+    proxy.matrixWorld.decompose(sc.v3, sc.q, sc.v3s);
+    box.position.copy(sc.v3);
+    box.quaternion.copy(sc.q);
+    box.scale.copy(sc.v3s);
+    box.visible = true;
   }
 
   function triggerHotspotAction(cabId, partId) {
     const RL = window.ALRoomLogic;
     if (!RL || typeof RL.executeCabinetHotspot !== "function") return null;
+    if (partId === "mechTrip" && sceneApp.cabinetRecords[cabId]) {
+      sceneApp.cabinetRecords[cabId].mechTripTimer = 0.28;
+    }
     return RL.executeCabinetHotspot(cabId, partId);
   }
 
@@ -3145,6 +4983,10 @@
     switch (hsDesc.partId) {
       case "breaker":
         return act.target === "open" ? "操作 · 分闸" : "操作 · 合闸";
+      case "mechTrip":
+        return "操作 · 机械分闸";
+      case "mvLight":
+        return act.target ? "操作 · 开柜内灯" : "操作 · 关柜内灯";
       case "truck":
         return act.target === "test" ? "操作 · 摇试验位" : "操作 · 摇工作位";
       case "earth":
@@ -3205,9 +5047,30 @@
     return null;
   }
 
-  function updateAimFeedback() {
+  function updateAimFeedback(nowMs, force) {
     const dom = getDom();
     if (!dom.crosshair || !dom.aimPrompt) return;
+
+    const ts = typeof nowMs === "number" ? nowMs : performance.now();
+    const raySig = [
+      sceneApp.playerPos.x.toFixed(2),
+      sceneApp.playerPos.z.toFixed(2),
+      sceneApp.yawRad.toFixed(3),
+      sceneApp.pitchRad.toFixed(3),
+      sceneApp.pointerNdc.x.toFixed(3),
+      sceneApp.pointerNdc.y.toFixed(3),
+      sceneApp.pointerInsideCanvas ? 1 : 0,
+      sceneApp.pointerLocked ? 1 : 0,
+      sceneApp.dragging ? 1 : 0,
+      sceneApp.snapshotRev
+    ].join("|");
+
+    if (!force) {
+      if (raySig === sceneApp.perf.lastRaySig) return;
+      if (ts - sceneApp.perf.lastRaycastMs < RAYCAST_THROTTLE_MS) return;
+    }
+    sceneApp.perf.lastRaycastMs = ts;
+    sceneApp.perf.lastRaySig = raySig;
 
     const centerHsHit = raycastCenterHotspot();
     const centerHsDesc = centerHsHit
@@ -3671,10 +5534,13 @@
       return;
     }
 
+    const frameStartMs = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - sceneApp.lastTimeMs) / 1000));
     sceneApp.lastTimeMs = nowMs;
 
     const RL = window.ALRoomLogic;
+    const prevPlayerX = sceneApp.playerPos.x;
+    const prevPlayerZ = sceneApp.playerPos.z;
 
     // 1. 复位/定位平滑插值
     if (sceneApp.glide) {
@@ -3849,20 +5715,87 @@
       sceneApp.walkDestMarker.ring.scale.set(ws, ws, 1);
     }
 
-    // 3. 柜门开合与 HVX 手车摇进摇出平滑动画
-    const animRate = REDUCED_MOTION ? 1 : Math.min(1, dt * 8.5);
+    // 3. 柜门开合、HVX 手车摇进摇出、摇孔活门、手枪开关、照明旋钮、铜压板与应急分闸柱塞平滑动画 (仅动画中才刷新对应动态实例!)
+    const animRate = REDUCED_MOTION ? 1 : Math.min(1, dt * 9.0);
+    const fastRate = REDUCED_MOTION ? 1 : Math.min(1, dt * 14.0);
     const ids = Object.keys(sceneApp.cabinetRecords);
+    let anyProxyDirty = false;
     for (let i = 0; i < ids.length; i++) {
       const rec = sceneApp.cabinetRecords[ids[i]];
+      let doorDirty = false;
+      let truckDirty = false;
+
       if (Math.abs(rec.currentDoorAngle - rec.targetDoorAngle) > 0.002) {
         rec.currentDoorAngle += (rec.targetDoorAngle - rec.currentDoorAngle) * animRate;
         rec.doorPivot.rotation.y = rec.currentDoorAngle;
+        rec.proxyDoorPivot.rotation.y = rec.currentDoorAngle;
+        doorDirty = true;
       }
-      if (Math.abs(rec.currentTruckRatio - rec.targetTruckRatio) > 0.002) {
+
+      const truckDelta = Math.abs(rec.currentTruckRatio - rec.targetTruckRatio);
+      if (truckDelta > 0.002) {
         rec.currentTruckRatio += (rec.targetTruckRatio - rec.currentTruckRatio) * animRate;
-        rec.truckGroup.position.z =
-          rec.truckTestZ + (rec.truckWorkZ - rec.truckTestZ) * rec.currentTruckRatio;
+        const tz = rec.truckTestZ + (rec.truckWorkZ - rec.truckTestZ) * rec.currentTruckRatio;
+        rec.truckGroup.position.z = tz;
+        rec.proxyTruckGroup.position.z = tz;
+        truckDirty = true;
       }
+
+      // 摇手车期间黑色活门自动摆开 (O -> I)，到位后复位合拢
+      const targetShutter = truckDelta > 0.025 ? -1.15 : 0;
+      if (Math.abs(rec.currentShutterAngle - targetShutter) > 0.004) {
+        rec.currentShutterAngle += (targetShutter - rec.currentShutterAngle) * fastRate;
+        doorDirty = true;
+      }
+
+      if (rec.mechTripTimer > 0) {
+        rec.mechTripTimer = Math.max(0, rec.mechTripTimer - dt);
+        doorDirty = true;
+      }
+
+      if (doorDirty) {
+        updateDoorInstances(rec);
+        rec.proxyDoorPivot.updateMatrixWorld(true);
+        anyProxyDirty = true;
+      }
+      if (truckDirty) {
+        updateTruckInstances(rec);
+        rec.proxyTruckGroup.updateMatrixWorld(true);
+        anyProxyDirty = true;
+      }
+
+      if (rec.dyn.pistol && Math.abs(rec.currentPistolAngle - rec.targetPistolAngle) > 0.003) {
+        rec.currentPistolAngle += (rec.targetPistolAngle - rec.currentPistolAngle) * fastRate;
+        updateRotaryKnobInstance(rec, rec.dyn.pistol, rec.currentPistolAngle);
+      }
+
+      if (rec.dyn.mvLight && Math.abs(rec.currentMvAngle - rec.targetMvAngle) > 0.003) {
+        rec.currentMvAngle += (rec.targetMvAngle - rec.currentMvAngle) * fastRate;
+        updateRotaryKnobInstance(rec, rec.dyn.mvLight, rec.currentMvAngle);
+      }
+
+      if (rec.dyn.earthLever && Math.abs(rec.currentEarthAngle - rec.targetEarthAngle) > 0.003) {
+        rec.currentEarthAngle += (rec.targetEarthAngle - rec.currentEarthAngle) * fastRate;
+        updateEarthLeverInstance(rec, rec.currentEarthAngle);
+      }
+
+      if (rec.dyn.testLinks) {
+        const lkKeys = Object.keys(rec.dyn.testLinks);
+        for (let j = 0; j < lkKeys.length; j++) {
+          const entry = rec.dyn.testLinks[lkKeys[j]];
+          if (Math.abs(entry.currentAngle - entry.targetAngle) > 0.003) {
+            entry.currentAngle += (entry.targetAngle - entry.currentAngle) * fastRate;
+            updateBrassBladeInstance(rec, entry, entry.currentAngle);
+          }
+        }
+      }
+    }
+
+    const playerMoved =
+      Math.abs(sceneApp.playerPos.x - prevPlayerX) > 0.001 ||
+      Math.abs(sceneApp.playerPos.z - prevPlayerZ) > 0.001;
+    if (playerMoved && sceneApp.activeLightCount > 2) {
+      updatePooledMvPointLight();
     }
 
     // 4. 操作票目标信标柔和呼吸动画
@@ -3873,10 +5806,27 @@
       sceneApp.targetBeacon.ring.scale.set(s, s, 1);
     }
 
-    // 5. 更新柜面物理部件准星高亮与单行提示
-    updateAimFeedback();
+    // 5. 手持实时图纸步态微晃动与"当前位置"零开销同步 (仅当图纸举起时执行!)
+    if (sceneApp.blueprint.open) {
+      if (!sceneApp.blueprint.zoomed && !REDUCED_MOTION) {
+        const dom = getDom();
+        if (dom.handBlueprint) {
+          const spd = Math.hypot(sceneApp.velX, sceneApp.velZ);
+          const amp = clamp(spd / PLAYER_WALK_SPEED, 0, 1.15);
+          const sx = (Math.cos(sceneApp.walkBobPhase * 0.5) * 4.5 * amp).toFixed(2) + "px";
+          const sy = (Math.abs(Math.sin(sceneApp.walkBobPhase * 0.5)) * 5.0 * amp).toFixed(2) + "px";
+          dom.handBlueprint.style.setProperty("--bp-sway-x", sx);
+          dom.handBlueprint.style.setProperty("--bp-sway-y", sy);
+        }
+      }
+      refreshHandheldBlueprint(false);
+    }
+
+    // 6. 节流射线检测与高亮框同步 (<= 20 Hz + 仅近距离柜体)
+    updateAimFeedback(nowMs, anyProxyDirty);
 
     sceneApp.renderer.render(sceneApp.scene, sceneApp.camera);
+    sceneApp.perf.lastFrameMs = performance.now() - frameStartMs;
   }
 
   // ==================== 全局 DOM 事件绑定与桥接启动 ====================
@@ -3920,6 +5870,7 @@
     if (k === "e") return "KeyE";
     if (k === "f") return "KeyF";
     if (k === "m") return "KeyM";
+    if (k === "t") return "KeyT";
     if (k === " ") return "Space";
     if (k === "escape") return "Escape";
     return e.key || "";
@@ -4054,6 +6005,70 @@
         e.preventDefault();
         e.stopPropagation();
         exitFullscreenMode();
+      });
+    }
+
+    // 手持实时图纸工具栏按钮、移动端快捷按钮与写字板交互事件
+    if (dom.blueprintBtn) {
+      dom.blueprintBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        toggleBlueprint();
+        focusCanvasHost();
+      });
+    }
+
+    if (dom.mobileBpBtn) {
+      ["pointerdown", "mousedown", "touchstart", "touchend"].forEach(function (evName) {
+        dom.mobileBpBtn.addEventListener(
+          evName,
+          function (e) {
+            e.stopPropagation();
+          },
+          { passive: true }
+        );
+      });
+      dom.mobileBpBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleBlueprint();
+      });
+    }
+
+    if (dom.handBlueprint) {
+      ["pointerdown", "mousedown", "touchstart", "wheel"].forEach(function (evName) {
+        dom.handBlueprint.addEventListener(
+          evName,
+          function (e) {
+            e.stopPropagation();
+          },
+          { passive: true }
+        );
+      });
+    }
+
+    if (dom.bpZoomBtn) {
+      dom.bpZoomBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        setBlueprintState(true, !sceneApp.blueprint.zoomed);
+      });
+    }
+
+    if (dom.bpCloseBtn) {
+      dom.bpCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        setBlueprintState(false, false);
+        focusCanvasHost();
+      });
+    }
+
+    if (dom.bpPaper) {
+      dom.bpPaper.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (sceneApp.blueprint.open && !sceneApp.blueprint.zoomed) {
+          setBlueprintState(true, true);
+        }
       });
     }
 
@@ -4260,7 +6275,8 @@
           code === "KeyQ" ||
           code === "KeyE" ||
           code === "KeyF" ||
-          code === "KeyM"
+          code === "KeyM" ||
+          code === "KeyT"
         ) {
           active.blur();
           focusCanvasHost();
@@ -4307,6 +6323,12 @@
         return;
       }
 
+      if (code === "KeyT") {
+        e.preventDefault();
+        toggleBlueprint();
+        return;
+      }
+
       if (code === "KeyM") {
         if (dom.canvasHost) {
           if (sceneApp.pointerLocked) exitPointerLockIfActive();
@@ -4316,6 +6338,11 @@
       }
 
       if (code === "Escape") {
+        if (sceneApp.blueprint.open) {
+          setBlueprintState(false, false);
+          focusCanvasHost();
+          return;
+        }
         if (sceneApp.expanded || getFullscreenElement()) {
           exitFullscreenMode();
         }
@@ -4392,9 +6419,46 @@
       sceneApp.glide = null;
       cancelFloorWalk();
       syncCameraTransform();
+      if (sceneApp.blueprint.open) {
+        refreshHandheldBlueprint(false);
+      }
+      if (sceneApp.initialized) {
+        updateAimFeedback(performance.now(), true);
+      }
     },
     teleportToCabinet: function (cabId) {
       return teleportToCabinet(cabId);
+    },
+    getPerfStats: function () {
+      const info = sceneApp.renderer ? sceneApp.renderer.info : null;
+      return {
+        drawCalls: info && info.render ? info.render.calls : 0,
+        triangles: info && info.render ? info.render.triangles : 0,
+        geometries: info && info.memory ? info.memory.geometries : 0,
+        textures: info && info.memory ? info.memory.textures : 0,
+        pixelRatio: sceneApp.renderer ? Number(sceneApp.renderer.getPixelRatio().toFixed(2)) : 1,
+        activeLights: sceneApp.activeLightCount,
+        lastFrameMs: Number(sceneApp.perf.lastFrameMs.toFixed(2)),
+        textureRedraws: sceneApp.perf.textureRedraws
+      };
+    },
+    toggleBlueprint: function () {
+      return toggleBlueprint();
+    },
+    setBlueprintMode: function (mode) {
+      return setBlueprintMode(mode);
+    },
+    getBlueprintState: function () {
+      return {
+        open: sceneApp.blueprint.open,
+        zoomed: sceneApp.blueprint.zoomed,
+        mode: !sceneApp.blueprint.open
+          ? "closed"
+          : sceneApp.blueprint.zoomed
+          ? "zoomed"
+          : "half",
+        playerCabId: sceneApp.blueprint.playerCabId
+      };
     },
     getAimedHotspot: function () {
       return sceneApp.aimedHotspot;

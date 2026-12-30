@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css?v=20261230r4">
-  <link rel="stylesheet" href="css/room-3d.css?v=20261230r7">
+  <link rel="stylesheet" href="css/room-3d.css?v=20261230r9">
 </head>
 <body>
   <header class="site-header">
@@ -118,11 +118,12 @@
           <div class="diagram-toolbar room-toolbar" id="toolbar-3d" hidden>
             <div class="room-toolbar-actions">
               <button type="button" class="icon-btn is-primary-tool" id="room-pointer-lock-btn" aria-pressed="false" title="锁定鼠标进入第一视角自由环视 (按 M 切换，Esc 退出)">自由视角 (锁定)</button>
+              <button type="button" class="icon-btn" id="room-blueprint-btn" aria-pressed="false" title="第一视角手持实时一次系统图纸 (按 T 举起/放下)">手持图纸 (T)</button>
               <button type="button" class="icon-btn" id="room-fullscreen-btn" aria-pressed="false" title="全屏沉浸浏览配电间">全屏</button>
               <button type="button" class="icon-btn" id="room-reset-view-btn" title="回到配电间入口观察位">重置位置</button>
             </div>
             <div class="room-toolbar-hint">
-              WASD / ↑↓ 行走 · Q/E 或 ←→ 转向 · 拖动或锁定鼠标环视 · 滚轮进退 · 点击柜面开关/摇孔/地刀直接操作
+              WASD / ↑↓ 行走 · Q/E 或 ←→ 转向 · T 举起手持实时图纸 · 点击柜面开关/摇孔/地刀直接操作
             </div>
           </div>
 
@@ -166,10 +167,43 @@
 
               <div class="room-aim-prompt" id="room-aim-prompt" hidden></div>
 
+              <div class="room-top-left-overlay">
+                <button type="button" class="room-mobile-bp-btn" id="room-mobile-bp-btn" aria-pressed="false" aria-label="举起或放下手持实时图纸" title="举起/放下手持实时图纸 (T)">图纸</button>
+              </div>
+
               <div class="room-top-right-overlay">
                 <button type="button" class="room-exit-fs-btn" id="room-exit-fs-btn" hidden aria-label="退出全屏" title="退出全屏沉浸视图">× 退出全屏</button>
                 <div class="room-hand-slot" id="room-hand-slot" hidden>
                   <span class="room-hand-title" id="room-hand-title">手持: 2选1措施锁钥匙</span>
+                </div>
+              </div>
+
+              <div class="room-hand-blueprint is-half" id="room-hand-blueprint" hidden role="region" aria-label="第一视角手持实时一次系统图纸">
+                <div class="room-bp-board">
+                  <div class="room-bp-clip" aria-hidden="true">
+                    <span class="room-bp-clip-rivet"></span>
+                    <span class="room-bp-clip-bar"></span>
+                    <span class="room-bp-clip-rivet"></span>
+                  </div>
+                  <div class="room-bp-header">
+                    <div class="room-bp-title-group">
+                      <span class="room-bp-title">PIX-09504 实时一次图</span>
+                      <span class="room-bp-loc" id="room-bp-loc-badge">走廊巡检中</span>
+                    </div>
+                    <div class="room-bp-actions">
+                      <button type="button" class="room-bp-btn" id="room-bp-zoom-btn">放大细看</button>
+                      <button type="button" class="room-bp-btn is-close" id="room-bp-close-btn">放下 (T)</button>
+                    </div>
+                  </div>
+                  <div class="room-bp-paper" id="room-bp-paper" title="点击图纸切换放大/半举，放大后可直接点击柜号定位">
+                    <svg
+                      id="room-hand-sld-svg"
+                      class="room-hand-sld-svg"
+                      viewBox="0 0 1520 792"
+                      role="img"
+                      aria-label="手持实时 10kV 一次系统图纸"
+                    ></svg>
+                  </div>
                 </div>
               </div>
 
@@ -256,10 +290,10 @@
   <script defer src="js/topology-data.js?v=20261230r4"></script>
   <script defer src="js/power-engine.js?v=20261230r4"></script>
   <script defer src="js/scenarios.js?v=20261230r4"></script>
-  <script defer src="js/diagram-renderer.js?v=20261230r4"></script>
-  <script defer src="js/room-logic.js?v=20261230r5"></script>
-  <script defer src="js/app.js?v=20261230r5"></script>
+  <script defer src="js/diagram-renderer.js?v=20261230r9"></script>
+  <script defer src="js/room-logic.js?v=20261230r9"></script>
+  <script defer src="js/app.js?v=20261230r9"></script>
   <script defer src="js/vendor/three.min.js?v=20261230r4"></script>
-  <script defer src="js/room-3d.js?v=20261230r7"></script>
+  <script defer src="js/room-3d.js?v=20261230r9"></script>
 </body>
 </html>

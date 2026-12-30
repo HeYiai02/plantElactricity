@@ -212,7 +212,7 @@
       selectedCabId: app.selectedCabId,
       state: app.state,
       derived: derived,
-      roomState: rl ? rl.getRoomState() : { doors: {}, ppeChecked: true, lastTakenFrom: "G04" },
+      roomState: rl ? rl.getRoomState(app.state) : { doors: {}, ppeChecked: true, lastTakenFrom: "G04" },
       inventory: rl
         ? rl.getPlayerInventory(app.state)
         : { holdingKey: app.state.vsi1KeyHolder === "FREE", item: null, ppeChecked: true },
@@ -441,8 +441,14 @@
       return { ok: true, msg: navMsg, level: "warn", snapshot: buildSnapshot() };
     }
 
-    // 物理空间操作（前柜门开闭五防校验、PPE 个人防护核验）
-    if (action.type === "door" || action.type === "toggleDoor" || action.type === "ppe") {
+    // 物理空间操作（前柜门开闭五防校验、PPE 个人防护核验、高压室观察照明灯、机械紧急分闸空按）
+    if (
+      action.type === "door" ||
+      action.type === "toggleDoor" ||
+      action.type === "ppe" ||
+      action.type === "mvLight" ||
+      action.type === "mechTripNoop"
+    ) {
       if (!rl) {
         return { ok: false, msg: "3D 空间逻辑模块未加载。", level: "error", snapshot: buildSnapshot() };
       }
@@ -458,7 +464,13 @@
       addLog(physRes.msg, false);
       setFeedback(physRes.msg, physRes.level || "success");
       emitFeedbackEvent(true, physRes.msg, physRes.level || "success", action);
-      renderAll(action.type === "ppe" ? "ppe" : "door");
+      const syncReason =
+        action.type === "ppe"
+          ? "ppe"
+          : action.type === "mvLight"
+          ? "mv_light"
+          : "door";
+      renderAll(syncReason);
       return {
         ok: true,
         msg: physRes.msg,
@@ -1347,6 +1359,164 @@
   }
 
   /**
+   * 计算一次系统图渲染脏签名（电气状态 + 选中柜 + 操作票目标柜 + 3D 玩家站位柜），未变化时 0ms 跳过重绘
+   */
+  function computeLiveSldSignature(selectedCabId, targetCabId, playerCabId) {
+    const s = app.state;
+    if (!s) return "";
+    const parts = [
+      app.mode,
+      app.scenarioIdx,
+      selectedCabId || "-",
+      targetCabId || "-",
+      playerCabId || "-",
+      s.sources.SRC1 ? 1 : 0,
+      s.sources.SRC2 ? 1 : 0,
+      s.sources.SRC3 ? 1 : 0,
+      s.bztLink ? 1 : 0,
+      s.vsi1KeyHolder || "-",
+      s.vsiTransferMode || "-",
+      s.vsiRamp.vsi1 ? s.vsiRamp.vsi1.freq.toFixed(1) : "-",
+      s.vsiRamp.vsi2 ? s.vsiRamp.vsi2.freq.toFixed(1) : "-"
+    ];
+    const ids = Topology.ORDERED_TABLE_IDS;
+    for (let i = 0; i < ids.length; i++) {
+      const c = s.cabinets[ids[i]];
+      if (c) {
+        parts.push(
+          (c.truck || "-") +
+            ":" +
+            (c.breaker || "-") +
+            ":" +
+            (c.earth || "-") +
+            ":" +
+            (c.groundWire ? 1 : 0)
+        );
+      }
+    }
+    return parts.join("|");
+  }
+
+  function ensureBlueprintSvgDelegation(svgEl) {
+    if (!svgEl || svgEl.__alBlueprintBound) return;
+    svgEl.__alBlueprintBound = true;
+
+    function findCabNode(target) {
+      let cur = target;
+      while (cur && cur !== svgEl) {
+        if (cur.getAttribute && cur.getAttribute("data-cab-id")) {
+          const cls = cur.getAttribute("class") || "";
+          if (cls.indexOf("sld-node") >= 0) return cur;
+        }
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+
+    function handleActivate(e) {
+      if (svgEl.__alInteractive === false) return;
+      const node = findCabNode(e && e.target);
+      if (!node) return;
+      const cid = node.getAttribute("data-cab-id");
+      if (!cid) return;
+      if (e && typeof e.stopPropagation === "function") {
+        e.stopPropagation();
+      }
+      selectCabinet(cid, { source: "blueprint" });
+      renderLiveSldInto(svgEl, svgEl.__alLastOpts || {});
+      if (svgEl.__alOnSelectCabinet) {
+        try {
+          svgEl.__alOnSelectCabinet(cid, e);
+        } catch (err) {
+          console.error("[ALAppBridge] handheld SLD onSelectCabinet error:", err);
+        }
+      }
+    }
+
+    svgEl.addEventListener("click", handleActivate);
+    svgEl.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") {
+        if (svgEl.__alInteractive === false) return;
+        const node = findCabNode(e && e.target);
+        if (!node) return;
+        e.preventDefault();
+        handleActivate(e);
+      }
+    });
+  }
+
+  /**
+   * 将实时红/灰一次系统图渲染到任意外部 SVG 容器（供 3D 第一视角手持实时图纸调用）
+   * - 内置脏签名缓存：仅当一次电气状态、选中柜、操作票目标柜或 playerCabId 变化时才更新 SVG DOM
+   * - 支持点击/键盘激活手持图纸上的任意开关柜节点直接同步选中（可通过 opts.interactive 控制半举/放大态行为）
+   */
+  function renderLiveSldInto(svgEl, opts) {
+    if (!svgEl || !app.state || !Renderer || typeof Renderer.renderDiagram !== "function") {
+      return { rendered: false, cached: false, signature: "" };
+    }
+    const options = opts || {};
+    const rl = getRoomLogic();
+    const rawPlayerCab = options.playerCabId || null;
+    const playerCabId =
+      rawPlayerCab && rl ? rl.resolvePhysicalCabId(rawPlayerCab) || rawPlayerCab : rawPlayerCab;
+    const selectedCabId =
+      options.selectedCabId !== undefined ? options.selectedCabId : app.selectedCabId;
+
+    let derived = options.derived || null;
+    let targetCabId = null;
+    if (app.mode === "guided") {
+      derived = derived || Engine.evaluateDerived(app.state);
+      const curStepIdx = getCurrentStepIndex(derived);
+      const sc = getActiveScenario();
+      targetCabId =
+        curStepIdx >= 0 && curStepIdx < sc.steps.length ? sc.steps[curStepIdx].cabId : null;
+    }
+
+    svgEl.__alInteractive = options.interactive !== false;
+    svgEl.__alOnSelectCabinet =
+      typeof options.onSelectCabinet === "function" ? options.onSelectCabinet : null;
+    svgEl.__alLastOpts = {
+      playerCabId: playerCabId,
+      interactive: svgEl.__alInteractive,
+      onSelectCabinet: svgEl.__alOnSelectCabinet
+    };
+    ensureBlueprintSvgDelegation(svgEl);
+
+    const sig = computeLiveSldSignature(selectedCabId, targetCabId, playerCabId);
+    const hasChildren = Boolean(
+      (svgEl.childNodes && svgEl.childNodes.length > 0) ||
+        (svgEl.children && svgEl.children.length > 0)
+    );
+    if (!options.force && hasChildren && svgEl.__alLiveSldSig === sig) {
+      return {
+        rendered: false,
+        cached: true,
+        signature: sig,
+        playerCabId: playerCabId,
+        selectedCabId: selectedCabId,
+        targetCabId: targetCabId
+      };
+    }
+
+    derived = derived || Engine.evaluateDerived(app.state);
+    Renderer.renderDiagram(svgEl, app.state, derived, {
+      selectedCabId: selectedCabId,
+      targetCabId: targetCabId,
+      playerCabId: playerCabId
+    });
+    svgEl.__alLiveSldSig = sig;
+
+    return {
+      rendered: true,
+      cached: false,
+      signature: sig,
+      playerCabId: playerCabId,
+      selectedCabId: selectedCabId,
+      targetCabId: targetCabId
+    };
+  }
+
+  /**
    * 全量重绘 2D 视图并向 3D 配电间实时广播状态快照
    */
   function renderAll(reason) {
@@ -1360,11 +1530,19 @@
 
     const svg = document.getElementById("sld-canvas");
     if (svg) {
-      Renderer.renderDiagram(svg, app.state, derived, {
-        selectedCabId: app.selectedCabId,
-        targetCabId: targetCabId
-      });
-      bindSvgNodeEvents(svg);
+      const mainSig = computeLiveSldSignature(app.selectedCabId, targetCabId, null);
+      const hasNodes = Boolean(
+        (svg.childNodes && svg.childNodes.length > 0) ||
+          (svg.children && svg.children.length > 0)
+      );
+      if (!hasNodes || svg.__alLiveSldSig !== mainSig) {
+        Renderer.renderDiagram(svg, app.state, derived, {
+          selectedCabId: app.selectedCabId,
+          targetCabId: targetCabId
+        });
+        bindSvgNodeEvents(svg);
+        svg.__alLiveSldSig = mainSig;
+      }
     }
 
     renderStatusStrip(derived);
@@ -1391,6 +1569,9 @@
     },
     selectCabinet: function (cabId, opts) {
       return selectCabinet(cabId, opts);
+    },
+    renderLiveSldInto: function (svgEl, opts) {
+      return renderLiveSldInto(svgEl, opts);
     },
     setViewMode: function (viewMode) {
       const next = viewMode === "3d" ? "3d" : "2d";

@@ -89,8 +89,205 @@
     LV_TIE: "0.4kV I-II段母联"
   };
 
+  // 实拍照片 1:1 对应的顶眉左栏红字与中门双行白底铭牌
+  const TOP_HEADER_LEFT = {
+    G01: "10kV G01 进线柜",
+    G02: "10kV G02 PT柜",
+    G03: "10kV G03 1#空压机工频柜",
+    G04: "10kV G04 1#变频I段进线柜",
+    G05: "10kV G05 电容器柜",
+    G06: "10kV G06 1#变压器柜",
+    G07: "10kV G07 隔离柜",
+    G08: "10kV G08 进线柜",
+    G09: "10kV G09 PT柜",
+    G10: "10kV G10 母联柜",
+    G11: "10kV G11 2#空压机工频柜",
+    G12: "10kV G12 1#变频II段进线柜",
+    G13: "10kV G13 电容器柜",
+    G14: "10kV G14 2#变压器柜",
+    G15: "10kV G15 隔离柜",
+    G16: "10kV G16 母联柜",
+    G17: "10kV G17 3#空压机工频柜",
+    G18: "10kV G18 电容器柜",
+    G19: "10kV G19 2#变频进线柜",
+    G20: "10kV G20 备用柜",
+    G21: "10kV G21 PT柜",
+    G22: "10kV G22 进线柜",
+    BH01: "10kV G25 1#变频隔离PT柜",
+    BH02: "10kV G26 1#变频出线柜1",
+    BH03: "10kV G27 1#变频出线柜2",
+    BH04: "10kV G30 2#变频隔离PT柜",
+    BH05: "10kV G31 2#变频出线柜1",
+    BH06: "10kV G32 2#变频备用柜"
+  };
+
+  const MIDDLE_DOOR_TITLES = {
+    G01: "进线柜",
+    G02: "PT柜",
+    G03: "1#空压机工频柜",
+    G04: "1#变频I段进线柜",
+    G05: "电容器柜",
+    G06: "1#变压器出线柜",
+    G07: "隔离柜",
+    G08: "进线柜",
+    G09: "PT柜",
+    G10: "母联柜",
+    G11: "2#空压机工频柜",
+    G12: "1#变频II段进线柜",
+    G13: "电容器柜",
+    G14: "2#变压器出线柜",
+    G15: "隔离柜",
+    G16: "母联柜",
+    G17: "3#空压机工频柜",
+    G18: "电容器柜",
+    G19: "2#变频进线柜",
+    G20: "退运备用柜",
+    G21: "PT柜",
+    G22: "进线柜",
+    BH01: "1#VSI进线隔离PT柜",
+    BH02: "1#VSI出线柜(C01.1)",
+    BH03: "1#VSI出线柜(C01.2)",
+    BH04: "2#VSI进线隔离PT柜",
+    BH05: "2#VSI出线柜(C01.3)",
+    BH06: "2#VSI备用出线柜"
+  };
+
+  // 实拍照片 1:1 对应的 EvoPact HVX 5位机械动作计数器底数 (Photo 6 实拍为 00093)
+  const INITIAL_OPS_COUNTS = {
+    G01: 93,
+    G02: 12,
+    G03: 126,
+    G04: 93,
+    G05: 93,
+    G06: 52,
+    G07: 15,
+    G08: 45,
+    G09: 11,
+    G10: 34,
+    G11: 118,
+    G12: 93,
+    G13: 69,
+    G14: 50,
+    G15: 14,
+    G16: 93,
+    G17: 131,
+    G18: 71,
+    G19: 93,
+    G20: 19,
+    G21: 11,
+    G22: 43,
+    BH01: 18,
+    BH02: 88,
+    BH03: 85,
+    BH04: 16,
+    BH05: 91,
+    BH06: 8,
+    A01: 37,
+    B01: 35,
+    LV_TIE: 14
+  };
+
+  // 实拍照片 1:1 对应的 CD40-3 温湿度控制器基准读数 (°C / %RH)
+  const ENV_SENSOR_BASE = {
+    G01: { tempC: 24, humidityPct: 54 },
+    G02: { tempC: 31, humidityPct: 36 },
+    G03: { tempC: 32, humidityPct: 29 },
+    G04: { tempC: 36, humidityPct: 25 },
+    G05: { tempC: 28, humidityPct: 41 },
+    G06: { tempC: 29, humidityPct: 39 },
+    G07: { tempC: 30, humidityPct: 34 },
+    G08: { tempC: 25, humidityPct: 52 },
+    G09: { tempC: 30, humidityPct: 37 },
+    G10: { tempC: 27, humidityPct: 43 },
+    G11: { tempC: 31, humidityPct: 32 },
+    G12: { tempC: 34, humidityPct: 28 },
+    G13: { tempC: 28, humidityPct: 40 },
+    G14: { tempC: 29, humidityPct: 38 },
+    G15: { tempC: 33, humidityPct: 30 },
+    G16: { tempC: 27, humidityPct: 44 },
+    G17: { tempC: 32, humidityPct: 30 },
+    G18: { tempC: 28, humidityPct: 42 },
+    G19: { tempC: 33, humidityPct: 29 },
+    G20: { tempC: 25, humidityPct: 46 },
+    G21: { tempC: 30, humidityPct: 36 },
+    G22: { tempC: 25, humidityPct: 51 },
+    BH01: { tempC: 29, humidityPct: 35 },
+    BH02: { tempC: 30, humidityPct: 34 },
+    BH03: { tempC: 30, humidityPct: 34 },
+    BH04: { tempC: 29, humidityPct: 36 },
+    BH05: { tempC: 31, humidityPct: 33 },
+    BH06: { tempC: 25, humidityPct: 45 }
+  };
+
+  // 实拍 PM5560 / EasyLogic PM4633 累计有功电能底数
+  const ENERGY_READOUTS = {
+    G01: "27.916 GWh",
+    G03: "22959.808 MWh",
+    G04: "16424.008 MWh",
+    G05: "184.620 MWh",
+    G06: "8412.350 MWh",
+    G08: "26.408 GWh",
+    G10: "3915.120 MWh",
+    G11: "21480.640 MWh",
+    G12: "15892.410 MWh",
+    G13: "176.840 MWh",
+    G14: "8105.920 MWh",
+    G16: "4182.520 MWh",
+    G17: "23510.280 MWh",
+    G18: "181.300 MWh",
+    G19: "17104.560 MWh",
+    G20: "6240.000 MWh",
+    G22: "25.194 GWh"
+  };
+
+  // 实拍 PM5560 / PM4633 相电压基准值 (V, 对应线电压约 10.29 ~ 10.35 kV)
+  const PHASE_VOLTAGE_BASE_V = {
+    G01: 5973.3,
+    G02: 5970.0,
+    G03: 5972.0,
+    G04: 5962.0,
+    G05: 5970.5,
+    G06: 5969.2,
+    G07: 5971.0,
+    G08: 5958.4,
+    G09: 5957.0,
+    G10: 5956.0,
+    G11: 5954.8,
+    G12: 5955.0,
+    G13: 5953.5,
+    G14: 5952.8,
+    G15: 5954.0,
+    G16: 5939.0,
+    G17: 5938.2,
+    G18: 5937.6,
+    G19: 5936.8,
+    G20: 5936.0,
+    G21: 5939.5,
+    G22: 5940.2,
+    BH01: 5962.0,
+    BH02: 5961.5,
+    BH03: 5955.0,
+    BH04: 5936.8,
+    BH05: 5936.5,
+    BH06: 5936.0
+  };
+
+  const YELLOW_DYMO_TAGS = {
+    G01: ["G01", "高压进线3"],
+    G08: ["G08", "高压进线2"],
+    G22: ["G22", "高压进线1"]
+  };
+
+  function pad5(num) {
+    const n = Math.max(0, Math.floor(Number(num) || 0)) % 100000;
+    return String(n).padStart(5, "0");
+  }
+
   const roomState = {
     doors: {},
+    mvLights: {},
+    opsCounts: {},
+    lastBreakerState: {},
     ppeChecked: true,
     lastTakenFrom: "G04"
   };
@@ -101,6 +298,29 @@
       if (roomState.doors[id] === undefined) {
         roomState.doors[id] = false;
       }
+      if (roomState.mvLights[id] === undefined) {
+        roomState.mvLights[id] = false;
+      }
+      if (roomState.opsCounts[id] === undefined) {
+        roomState.opsCounts[id] =
+          INITIAL_OPS_COUNTS[id] !== undefined ? INITIAL_OPS_COUNTS[id] : 25;
+      }
+    });
+  }
+
+  function syncBreakerCounters(plantState) {
+    ensureDoorsInit();
+    if (!plantState || !plantState.cabinets) return;
+    Object.keys(plantState.cabinets).forEach(function (id) {
+      const cab = plantState.cabinets[id];
+      if (!cab || (cab.breaker !== "open" && cab.breaker !== "closed")) return;
+      const prev = roomState.lastBreakerState[id];
+      if (prev === undefined) {
+        roomState.lastBreakerState[id] = cab.breaker;
+      } else if (prev !== cab.breaker) {
+        roomState.opsCounts[id] = (roomState.opsCounts[id] || 0) + 1;
+        roomState.lastBreakerState[id] = cab.breaker;
+      }
     });
   }
 
@@ -108,7 +328,19 @@
     ensureDoorsInit();
     Object.keys(roomState.doors).forEach(function (id) {
       roomState.doors[id] = false;
+      roomState.mvLights[id] = false;
+      roomState.opsCounts[id] =
+        INITIAL_OPS_COUNTS[id] !== undefined ? INITIAL_OPS_COUNTS[id] : 25;
     });
+    roomState.lastBreakerState = {};
+    if (plantState && plantState.cabinets) {
+      Object.keys(plantState.cabinets).forEach(function (id) {
+        const cab = plantState.cabinets[id];
+        if (cab && (cab.breaker === "open" || cab.breaker === "closed")) {
+          roomState.lastBreakerState[id] = cab.breaker;
+        }
+      });
+    }
     roomState.ppeChecked = true;
     if (plantState && (plantState.vsi1KeyHolder === "G04" || plantState.vsi1KeyHolder === "G12")) {
       roomState.lastTakenFrom = plantState.vsi1KeyHolder;
@@ -117,10 +349,15 @@
     }
   }
 
-  function getRoomState() {
+  function getRoomState(plantState) {
     ensureDoorsInit();
+    if (plantState) {
+      syncBreakerCounters(plantState);
+    }
     return {
       doors: Object.assign({}, roomState.doors),
+      mvLights: Object.assign({}, roomState.mvLights),
+      opsCounts: Object.assign({}, roomState.opsCounts),
       ppeChecked: roomState.ppeChecked,
       lastTakenFrom: roomState.lastTakenFrom
     };
@@ -1112,83 +1349,183 @@
     return Math.hypot(playerPos.x - cx, playerPos.z - cz) <= reach;
   }
 
-  function computeSectionLoadAmps(busIndex, state, derived) {
+  /**
+   * 返回玩家当前站位最近的单面 3D 开关柜 ID (默认 4.0m 范围内，供手持实时图纸高亮「当前位置」)
+   */
+  function getNearestCabinetId(playerPos, maxDist) {
+    if (placementList.length === 0) rebuildSpatialIndex();
+    if (!playerPos || typeof playerPos.x !== "number" || typeof playerPos.z !== "number") {
+      return null;
+    }
+    const maxD = typeof maxDist === "number" && maxDist > 0 ? maxDist : 4.0;
+    const maxDSq = maxD * maxD;
+    const px = playerPos.x;
+    const pz = playerPos.z;
+
+    let bestId = null;
+    let bestFaceDistSq = Infinity;
+
+    for (let i = 0; i < placementList.length; i++) {
+      const p = placementList[i];
+      const cx = clamp(px, p.aabb.minX, p.aabb.maxX);
+      const cz = clamp(pz, p.aabb.minZ, p.aabb.maxZ);
+      const adx = px - cx;
+      const adz = pz - cz;
+      if (adx * adx + adz * adz > maxDSq) continue;
+
+      const lt = p.standPoint.lookTarget;
+      const fdx = px - lt.x;
+      const fdz = pz - lt.z;
+      const faceDistSq = fdx * fdx + fdz * fdz;
+      if (faceDistSq < bestFaceDistSq) {
+        bestFaceDistSq = faceDistSq;
+        bestId = p.cabId;
+      }
+    }
+
+    return bestId;
+  }
+
+  /**
+   * 返回距离玩家 maxDist (默认 4.8m) 以内的所有 3D 开关柜 ID 数组 (供 3D 射线拾取距离裁剪)
+   */
+  function getNearbyCabinetIds(playerPos, maxDist) {
+    if (placementList.length === 0) rebuildSpatialIndex();
+    if (!playerPos || typeof playerPos.x !== "number" || typeof playerPos.z !== "number") {
+      return [];
+    }
+    const maxD = typeof maxDist === "number" && maxDist > 0 ? maxDist : 4.8;
+    const maxDSq = maxD * maxD;
+    const px = playerPos.x;
+    const pz = playerPos.z;
+    const out = [];
+
+    for (let i = 0; i < placementList.length; i++) {
+      const p = placementList[i];
+      const cx = clamp(px, p.aabb.minX, p.aabb.maxX);
+      const cz = clamp(pz, p.aabb.minZ, p.aabb.maxZ);
+      const dx = px - cx;
+      const dz = pz - cz;
+      if (dx * dx + dz * dz <= maxDSq) {
+        out.push(p.cabId);
+      }
+    }
+
+    return out;
+  }
+
+  /**
+   * 基于真实有功/无功功率矢量 (P, Q) 合成各 10kV 母线段总负荷：
+   * - 空压机工频额定运行工况 (Photo 4 G03 实测): P = 3385.8 kW, Q = +4046.3 kvar -> S = 5276.0 kVA, I = 294.49 A (U_ph = 5972.0 V)
+   * - 主变单段带载工况: P = 952.97 kW, Q = +458.0 kvar (两段合供时翻倍; 空载励磁 P = 11.5 kW, Q = +36.0 kvar)
+   * - 10kV 并联电容器组投运无功补偿: Q_cap = -3454.5 kvar
+   *   因此在 I 段默认工况 (C01.1 工频 + TR1 带载 + G05 电容投运) 下：
+   *   G01 总有功 P = 3385.8 + 952.97 = 4338.77 kW，净无功 Q = +1049.8 kvar，视在 S = 4463.96 kVA -> I = 249.1 A (与 Photo 1 PM5560 实测完全吻合)
+   */
+  function computeSectionLoadVector(busIndex, state, derived) {
     const c = state.cabinets;
-    let amps = 0;
     let kw = 0;
+    let kvar = 0;
 
     if (busIndex === 1 && derived.bus1.live) {
       if (derived.motors.C01_1.mode === "dol") {
-        amps += 261;
-        kw += 3900;
+        kw += 3385.8;
+        kvar += 4046.3;
       }
       if (c.G04.truck === "work" && c.G04.breaker === "closed") {
-        const f = state.vsiRamp.vsi1 ? state.vsiRamp.vsi1.freq : (derived.motors.C01_1.mode === "vsi_run" ? 50 : 0);
+        const f = state.vsiRamp.vsi1
+          ? state.vsiRamp.vsi1.freq
+          : derived.motors.C01_1.mode === "vsi_run" || derived.motors.C01_2.mode === "vsi_run"
+          ? 50
+          : 0;
         if (f > 0) {
-          amps += Math.round(52 + (f / 50) * 212);
-          kw += Math.round((f / 50) * 3900);
+          const ratio = f / 50;
+          kw += 95 + ratio * 3290.8;
+          kvar += 140 + ratio * 920.0;
+        } else {
+          kw += 28.0;
+          kvar += 42.0;
         }
       }
       if (derived.tr1Live) {
         if (derived.lvBus1Live) {
           const dualShare = derived.lvTieConducting && (!derived.tr2Live || c.B01.breaker !== "closed");
-          amps += dualShare ? 126 : 64;
-          kw += dualShare ? 1940 : 980;
+          kw += dualShare ? 1905.94 : 952.97;
+          kvar += dualShare ? 916.0 : 458.0;
         } else {
-          amps += 3;
-          kw += 12;
+          kw += 11.5;
+          kvar += 36.0;
         }
       }
       if (derived.cap1Live) {
-        amps = Math.max(24, amps - 22);
+        kvar -= 3454.5;
       }
     }
 
     if (busIndex === 2 && derived.bus2.live) {
       if (derived.motors.C01_2.mode === "dol") {
-        amps += 261;
-        kw += 3900;
+        kw += 3385.8;
+        kvar += 4046.3;
       }
       if (c.G12.truck === "work" && c.G12.breaker === "closed") {
-        const f = state.vsiRamp.vsi1 ? state.vsiRamp.vsi1.freq : (derived.motors.C01_2.mode === "vsi_run" ? 50 : 0);
+        const f = state.vsiRamp.vsi1
+          ? state.vsiRamp.vsi1.freq
+          : derived.motors.C01_1.mode === "vsi_run" || derived.motors.C01_2.mode === "vsi_run"
+          ? 50
+          : 0;
         if (f > 0) {
-          amps += Math.round(52 + (f / 50) * 212);
-          kw += Math.round((f / 50) * 3900);
+          const ratio = f / 50;
+          kw += 95 + ratio * 3290.8;
+          kvar += 140 + ratio * 920.0;
+        } else {
+          kw += 28.0;
+          kvar += 42.0;
         }
       }
       if (derived.tr2Live) {
         if (derived.lvBus2Live) {
           const dualShare = derived.lvTieConducting && (!derived.tr1Live || c.A01.breaker !== "closed");
-          amps += dualShare ? 126 : 62;
-          kw += dualShare ? 1940 : 950;
+          kw += dualShare ? 1905.94 : 948.4;
+          kvar += dualShare ? 916.0 : 452.0;
         } else {
-          amps += 3;
-          kw += 12;
+          kw += 11.5;
+          kvar += 36.0;
         }
       }
       if (derived.cap2Live) {
-        amps = Math.max(24, amps - 22);
+        kvar -= 3454.5;
       }
     }
 
     if (busIndex === 3 && derived.bus3.live) {
       if (derived.motors.C01_3.mode === "dol") {
-        amps += 261;
-        kw += 3900;
+        kw += 3385.8;
+        kvar += 4046.3;
       }
       if (c.G19.truck === "work" && c.G19.breaker === "closed") {
-        const f = state.vsiRamp.vsi2 ? state.vsiRamp.vsi2.freq : (derived.motors.C01_3.mode === "vsi_run" ? 50 : 0);
+        const f = state.vsiRamp.vsi2
+          ? state.vsiRamp.vsi2.freq
+          : derived.motors.C01_3.mode === "vsi_run"
+          ? 50
+          : 0;
         if (f > 0) {
-          amps += Math.round(52 + (f / 50) * 212);
-          kw += Math.round((f / 50) * 3900);
+          const ratio = f / 50;
+          kw += 95 + ratio * 3290.8;
+          kvar += 140 + ratio * 920.0;
+        } else {
+          kw += 28.0;
+          kvar += 42.0;
         }
       }
       if (derived.cap3Live) {
-        amps = Math.max(20, amps - 22);
+        kvar -= 3454.5;
       }
     }
 
-    return { amps: amps, kw: kw };
+    const phaseV = busIndex === 1 ? 5973.3 : busIndex === 2 ? 5958.4 : 5940.2;
+    const sKva = Math.hypot(kw, kvar);
+    const amps = sKva > 0 ? (sKva * 1000) / (3 * phaseV) : 0;
+    return { amps: amps, kw: kw, kvar: kvar, sKva: sKva };
   }
 
   function getSectionBusLive(section, derived) {
@@ -1210,11 +1547,63 @@
     return "pix_feeder";
   }
 
+  function getMeterModel(meta) {
+    if (meta.section === "0.4kV 低压系统") return "MICROLOGIC";
+    if (meta.kind === "incomer") return "PM5560";
+    if (meta.kind === "pt" || meta.kind === "vsi_iso") return "DUAL_ANALOG_PT";
+    if (meta.kind === "tie_iso" || meta.kind === "vsi_out") return null;
+    return "PM4633";
+  }
+
+  function buildTestLinksSpec(physId, meta, state, derived) {
+    if (meta.section === "0.4kV 低压系统") return [];
+    if (meta.kind === "incomer") {
+      return [
+        { id: "prot_trip", label: "PROTECTION TRIP", closed: true },
+        {
+          id: "bzt_open_inc",
+          label: "BZT OPEN INCOMING PANEL",
+          closed: physId === "G22" ? true : Boolean(state.bztLink)
+        }
+      ];
+    }
+    if (physId === "G10") {
+      const bztOn = Boolean(state.bztLink);
+      return [
+        { id: "prot_trip", label: "PROTECTION TRIP", closed: true },
+        { id: "bzt_close_bus", label: "BZT CLOSE BUSBAR PANEL", closed: bztOn },
+        { id: "bzt_link", label: "BZTLINK", closed: bztOn, interactive: true }
+      ];
+    }
+    if (physId === "G16") {
+      return [
+        { id: "prot_trip", label: "PROTECTION TRIP", closed: true },
+        { id: "bzt_close_bus", label: "BZT CLOSE BUSBAR PANEL", closed: true }
+      ];
+    }
+    if (meta.kind === "motor_dol" || physId === "G20") {
+      const active = !meta.decommissioned;
+      const mState = meta.targetMotor && derived && derived.motors ? derived.motors[meta.targetMotor] : null;
+      const vsiLinked = Boolean(mState && (mState.mode === "vsi_ramp" || mState.mode === "vsi_run"));
+      return [
+        { id: "prot_trip", label: "PROTECTION TRIP", closed: active },
+        { id: "keep_stopping", label: "KEEP STOPPING", closed: active },
+        { id: "pluse_stop", label: "PLUSE STOP", closed: active },
+        { id: "connection_link", label: "CONNECTION LINK", closed: active && vsiLinked }
+      ];
+    }
+    if (meta.hasBreaker && meta.kind !== "vsi_out") {
+      return [{ id: "prot_trip", label: "PROTECTION TRIP", closed: true }];
+    }
+    return [];
+  }
+
   /**
-   * 获取单面开关柜的完整 3D 面板视觉描述符、实景铭牌属性与综保实时遥测
+   * 获取单面开关柜的完整 3D 面板视觉描述符、实景铭牌属性与综保/电表实时遥测
    */
   function getCabinetVisualState(cabId, state, derived, context) {
     ensureDoorsInit();
+    syncBreakerCounters(state);
     const physId = resolvePhysicalCabId(cabId) || cabId;
     const catalog = window.ALTopology.CABINET_CATALOG;
     const meta = catalog[physId];
@@ -1224,20 +1613,29 @@
     const ctx = context || {};
     const c = state.cabinets;
     const busLive = getSectionBusLive(meta.section, derived);
+    const panelTemplate = getPanelTemplate(physId, meta);
+    const meterModel = getMeterModel(meta);
+    const isLv = panelTemplate === "lv_acb";
+    const basePhaseV = PHASE_VOLTAGE_BASE_V[physId] || 5960.0;
+    const baseLineKv = (basePhaseV * Math.sqrt(3)) / 1000;
 
     let feederLive = false;
     let cvdLive = false;
-    let voltageKv = "0.0";
+    let phaseVoltageNum = 0;
+    let voltageKv = "0.00";
+    let ptPrimaryKv = "0.00";
+    let ptResidualV = "0.0";
     let unitV = "kV";
-    let currentA = 0;
+    let currentNum = 0;
     let freqHz = "0.0";
-    let powerKw = 0;
+    let powerNum = 0;
+    let reactiveNum = 0;
     let statusLine = "冷备分闸";
     let tone = "dead";
 
-    const load1 = computeSectionLoadAmps(1, state, derived);
-    const load2 = computeSectionLoadAmps(2, state, derived);
-    const load3 = computeSectionLoadAmps(3, state, derived);
+    const load1 = computeSectionLoadVector(1, state, derived);
+    const load2 = computeSectionLoadVector(2, state, derived);
+    const load3 = computeSectionLoadVector(3, state, derived);
 
     if (meta.kind === "incomer") {
       const srcId = CABINET_TO_SOURCE[physId];
@@ -1248,34 +1646,40 @@
       cvdLive = srcLive || (cab.truck === "work" && cab.breaker === "closed" && busLive);
 
       if (isConducting) {
-        let totalA = busIdx === 1 ? load1.amps : busIdx === 2 ? load2.amps : load3.amps;
         let totalKw = busIdx === 1 ? load1.kw : busIdx === 2 ? load2.kw : load3.kw;
-        if (busIdx === 1 && derived.tie12Conducting) {
-          totalA += load2.amps;
+        let totalKvar = busIdx === 1 ? load1.kvar : busIdx === 2 ? load2.kvar : load3.kvar;
+        if (busIdx === 1 && derived.tie12Conducting && !(c.G08.truck === "work" && c.G08.breaker === "closed")) {
           totalKw += load2.kw;
+          totalKvar += load2.kvar;
         } else if (busIdx === 2 && derived.tie12Conducting && !(c.G01.truck === "work" && c.G01.breaker === "closed")) {
-          totalA += load1.amps;
           totalKw += load1.kw;
-        } else if (busIdx === 2 && derived.tie23Conducting && !(c.G22.truck === "work" && c.G22.breaker === "closed")) {
-          totalA += load3.amps;
-          totalKw += load3.kw;
-        } else if (busIdx === 3 && derived.tie23Conducting && !(c.G08.truck === "work" && c.G08.breaker === "closed")) {
-          totalA += load2.amps;
-          totalKw += load2.kw;
+          totalKvar += load1.kvar;
         }
-        voltageKv = "10.2";
-        currentA = totalA;
+        if (busIdx === 2 && derived.tie23Conducting && !(c.G22.truck === "work" && c.G22.breaker === "closed")) {
+          totalKw += load3.kw;
+          totalKvar += load3.kvar;
+        } else if (busIdx === 3 && derived.tie23Conducting && !(c.G08.truck === "work" && c.G08.breaker === "closed")) {
+          totalKw += load2.kw;
+          totalKvar += load2.kvar;
+        }
+        const totalSkva = Math.hypot(totalKw, totalKvar);
+        phaseVoltageNum = basePhaseV;
+        voltageKv = baseLineKv.toFixed(2);
+        currentNum = totalSkva > 0 ? (totalSkva * 1000) / (3 * basePhaseV) : 0;
         freqHz = "50.0";
-        powerKw = totalKw;
+        powerNum = totalKw;
+        reactiveNum = totalKvar;
         statusLine = "进线受电运行";
         tone = "live";
       } else if (srcLive) {
-        voltageKv = "10.2";
-        freqHz = "50.0";
+        phaseVoltageNum = cab.truck === "work" ? basePhaseV : 0;
+        voltageKv = cab.truck === "work" ? baseLineKv.toFixed(2) : "0.00";
+        freqHz = cab.truck === "work" ? "50.0" : "0.0";
         statusLine = cab.truck === "work" ? "电缆侧带电·分闸" : "试验位隔离(来电)";
         tone = cab.truck === "work" ? "open" : "warn";
       } else {
-        voltageKv = "0.0";
+        phaseVoltageNum = 0;
+        voltageKv = "0.00";
         freqHz = "0.0";
         statusLine = cab.groundWire ? "已挂接地线检修" : "上游市电失压";
         tone = "warn";
@@ -1284,7 +1688,10 @@
       const ptMeasuring = busLive && cab.truck === "work";
       feederLive = ptMeasuring;
       cvdLive = ptMeasuring;
-      voltageKv = ptMeasuring ? "10.2" : "0.0";
+      phaseVoltageNum = ptMeasuring ? basePhaseV : 0;
+      voltageKv = ptMeasuring ? baseLineKv.toFixed(2) : "0.00";
+      ptPrimaryKv = ptMeasuring ? baseLineKv.toFixed(2) : "0.00";
+      ptResidualV = "0.0";
       freqHz = ptMeasuring ? "50.0" : "0.0";
       statusLine = ptMeasuring ? "母线电压监测中" : cab.truck === "test" ? "PT手车在试验位" : "母线无压";
       tone = ptMeasuring ? "live" : cab.truck === "test" ? "warn" : "dead";
@@ -1292,25 +1699,30 @@
       const mState = derived.motors[meta.targetMotor];
       const dolConducting = busLive && cab.truck === "work" && cab.breaker === "closed";
       feederLive = dolConducting || mState.running;
-      cvdLive = feederLive;
+      cvdLive = feederLive || (busLive && cab.truck === "work");
       if (mState.mode === "dol") {
-        voltageKv = "10.2";
-        currentA = 261;
+        phaseVoltageNum = basePhaseV;
+        voltageKv = baseLineKv.toFixed(2);
+        currentNum = 294.49;
         freqHz = "50.0";
-        powerKw = 3900;
+        powerNum = 3385.8;
+        reactiveNum = 4046.3;
         statusLine = "工频满载运行";
         tone = "live";
       } else if (mState.mode === "vsi_ramp" || mState.mode === "vsi_run") {
-        voltageKv = (10.2 * (mState.freq / 50)).toFixed(1);
-        currentA = 0;
+        const ratio = mState.freq / 50;
+        phaseVoltageNum = busLive ? basePhaseV : basePhaseV * ratio;
+        voltageKv = ((busLive ? baseLineKv : baseLineKv * ratio)).toFixed(2);
+        currentNum = 0;
         freqHz = mState.freq.toFixed(1);
         statusLine = "变频升速待同期";
         tone = "vsi";
-      } else if (busLive && cab.truck === "work") {
-        voltageKv = "10.2";
+      } else if (busLive) {
+        phaseVoltageNum = basePhaseV;
+        voltageKv = baseLineKv.toFixed(2);
         freqHz = "50.0";
-        statusLine = "工作位热备分闸";
-        tone = "open";
+        statusLine = cab.truck === "work" ? "工作位热备分闸" : "试验位热备待命";
+        tone = cab.truck === "work" ? "open" : "warn";
       } else {
         statusLine = cab.earth === "closed" ? "试验位已合地刀" : "停机退备";
         tone = cab.earth === "closed" ? "warn" : "dead";
@@ -1326,32 +1738,39 @@
       const keyLocked = meta.hasTwoOfOneLock && state.vsi1KeyHolder !== physId;
 
       if (feederLive) {
-        voltageKv = "10.2";
+        phaseVoltageNum = basePhaseV;
+        voltageKv = baseLineKv.toFixed(2);
         freqHz = "50.0";
         if (ramp) {
-          currentA = Math.round(52 + (ramp.freq / 50) * 212);
-          powerKw = Math.round((ramp.freq / 50) * 3900);
+          const ratio = ramp.freq / 50;
+          powerNum = 95 + ratio * 3290.8;
+          reactiveNum = 140 + ratio * 920.0;
+          currentNum = (Math.hypot(powerNum, reactiveNum) * 1000) / (3 * basePhaseV);
           statusLine = "变频软起 " + ramp.freq.toFixed(0) + "Hz";
         } else if (vsiContinuous) {
-          currentA = 264;
-          powerKw = 3900;
+          powerNum = 3385.8;
+          reactiveNum = 1060.0;
+          currentNum = (Math.hypot(powerNum, reactiveNum) * 1000) / (3 * basePhaseV);
           statusLine = "变频持续拖动";
         } else {
-          currentA = 6;
-          powerKw = 35;
+          powerNum = 28.0;
+          reactiveNum = 42.0;
+          currentNum = (Math.hypot(powerNum, reactiveNum) * 1000) / (3 * basePhaseV);
           statusLine = "变频输入充电就绪";
         }
         tone = "vsi";
       } else if (keyLocked) {
-        voltageKv = busLive ? "10.2" : "0.0";
+        phaseVoltageNum = busLive ? basePhaseV : 0;
+        voltageKv = busLive ? baseLineKv.toFixed(2) : "0.00";
         freqHz = busLive ? "50.0" : "0.0";
         statusLine = "试验位 2选1锁闭";
         tone = "warn";
-      } else if (busLive && cab.truck === "work") {
-        voltageKv = "10.2";
+      } else if (busLive) {
+        phaseVoltageNum = basePhaseV;
+        voltageKv = baseLineKv.toFixed(2);
         freqHz = "50.0";
-        statusLine = "变频热备待命";
-        tone = "open";
+        statusLine = cab.truck === "work" ? "变频热备待命" : "试验位已解锁";
+        tone = cab.truck === "work" ? "open" : "warn";
       } else {
         statusLine = cab.truck === "test" ? "试验位待解锁" : "母线未带电";
         tone = cab.truck === "test" ? "warn" : "dead";
@@ -1360,15 +1779,18 @@
       feederLive = busLive && cab.truck === "work" && cab.breaker === "closed";
       cvdLive = feederLive;
       if (feederLive) {
-        voltageKv = "10.2";
-        currentA = 68;
+        phaseVoltageNum = basePhaseV;
+        voltageKv = baseLineKv.toFixed(2);
+        powerNum = 4.2;
+        reactiveNum = -3454.5;
+        currentNum = (Math.hypot(powerNum, reactiveNum) * 1000) / (3 * basePhaseV);
         freqHz = "50.0";
-        powerKw = 1200;
         statusLine = "无功补偿投运";
         tone = "live";
       } else {
-        voltageKv = busLive && cab.truck === "work" ? "10.2" : "0.0";
-        freqHz = busLive && cab.truck === "work" ? "50.0" : "0.0";
+        phaseVoltageNum = busLive ? basePhaseV : 0;
+        voltageKv = busLive ? baseLineKv.toFixed(2) : "0.00";
+        freqHz = busLive ? "50.0" : "0.0";
         statusLine = cab.earth === "closed" ? "已接地放电" : "电容分闸退出";
         tone = cab.earth === "closed" ? "warn" : "open";
       }
@@ -1382,22 +1804,26 @@
       feederLive = trLive;
       cvdLive = trLive;
       if (trLive) {
-        voltageKv = "10.2";
+        phaseVoltageNum = basePhaseV;
+        voltageKv = baseLineKv.toFixed(2);
         freqHz = "50.0";
         if (lvLive) {
           const dual = derived.lvTieConducting && otherTrDown;
-          currentA = dual ? 126 : 64;
-          powerKw = dual ? 1940 : 980;
+          powerNum = dual ? 1905.94 : isTr1 ? 952.97 : 948.4;
+          reactiveNum = dual ? 916.0 : isTr1 ? 458.0 : 452.0;
+          currentNum = (Math.hypot(powerNum, reactiveNum) * 1000) / (3 * basePhaseV);
           statusLine = "主变带载供电";
         } else {
-          currentA = 3;
-          powerKw = 12;
+          powerNum = 11.5;
+          reactiveNum = 36.0;
+          currentNum = (Math.hypot(powerNum, reactiveNum) * 1000) / (3 * basePhaseV);
           statusLine = "主变空载充电";
         }
         tone = "live";
       } else {
-        voltageKv = busLive && cab.truck === "work" ? "10.2" : "0.0";
-        freqHz = busLive && cab.truck === "work" ? "50.0" : "0.0";
+        phaseVoltageNum = busLive ? basePhaseV : 0;
+        voltageKv = busLive ? baseLineKv.toFixed(2) : "0.00";
+        freqHz = busLive ? "50.0" : "0.0";
         statusLine = cab.earth === "closed" ? "试验位已合地刀" : "主变停电分闸";
         tone = cab.earth === "closed" ? "warn" : "open";
       }
@@ -1407,7 +1833,8 @@
       const sideLive = is12 ? derived.bus1.live : derived.bus2.live;
       feederLive = tieClosed || (sideLive && cab.truck === "work");
       cvdLive = feederLive;
-      voltageKv = feederLive ? "10.2" : "0.0";
+      phaseVoltageNum = feederLive ? basePhaseV : 0;
+      voltageKv = feederLive ? baseLineKv.toFixed(2) : "0.00";
       freqHz = feederLive ? "50.0" : "0.0";
       statusLine = tieClosed
         ? "联络导通运行"
@@ -1425,26 +1852,26 @@
       cvdLive = anySideLive && cab.truck === "work";
 
       if (tieClosed) {
-        let xferA = 0;
-        let xferKw = 0;
+        let xferVec = { kw: 0, kvar: 0 };
         if (is12) {
           const from2 = !(c.G01.truck === "work" && c.G01.breaker === "closed");
-          xferA = from2 ? load1.amps : load2.amps;
-          xferKw = from2 ? load1.kw : load2.kw;
+          xferVec = from2 ? load1 : load2;
         } else {
           const from2 = !(c.G22.truck === "work" && c.G22.breaker === "closed");
-          xferA = from2 ? load3.amps : load2.amps;
-          xferKw = from2 ? load3.kw : load2.kw;
+          xferVec = from2 ? load3 : load2;
         }
-        voltageKv = "10.2";
-        currentA = xferA;
+        phaseVoltageNum = basePhaseV;
+        voltageKv = baseLineKv.toFixed(2);
+        powerNum = xferVec.kw;
+        reactiveNum = xferVec.kvar;
+        currentNum = (Math.hypot(powerNum, reactiveNum) * 1000) / (3 * basePhaseV);
         freqHz = "50.0";
-        powerKw = xferKw;
         statusLine = "母联合闸跨段供电";
         tone = "live";
       } else {
-        voltageKv = cvdLive ? "10.2" : "0.0";
-        freqHz = cvdLive ? "50.0" : "0.0";
+        phaseVoltageNum = anySideLive ? basePhaseV : 0;
+        voltageKv = anySideLive ? baseLineKv.toFixed(2) : "0.00";
+        freqHz = anySideLive ? "50.0" : "0.0";
         statusLine =
           cab.truck === "work"
             ? is12 && state.bztLink
@@ -1456,7 +1883,8 @@
     } else if (meta.kind === "decommissioned") {
       feederLive = false;
       cvdLive = false;
-      voltageKv = "0.0";
+      phaseVoltageNum = 0;
+      voltageKv = "0.00";
       freqHz = "0.0";
       statusLine = "原APSA拆走退运";
       tone = "dead";
@@ -1469,11 +1897,17 @@
       cvdLive = inLive;
       if (outBusLive) {
         const f = ramp ? ramp.freq : 50;
-        voltageKv = (10.2 * (f / 50)).toFixed(1);
+        const ratio = f / 50;
+        phaseVoltageNum = basePhaseV * ratio;
+        voltageKv = (baseLineKv * ratio).toFixed(2);
+        ptPrimaryKv = voltageKv;
+        ptResidualV = "0.0";
         freqHz = f.toFixed(1);
         statusLine = ramp ? "同期PT跟踪升频" : "50Hz 同期电压正常";
         tone = "vsi";
       } else {
+        ptPrimaryKv = "0.00";
+        ptResidualV = "0.0";
         statusLine = cab.truck === "work" ? "隔离工作位待命" : "隔离手车试验位";
         tone = cab.truck === "work" ? "open" : "warn";
       }
@@ -1490,14 +1924,18 @@
 
       if (conducting) {
         const f = ramp ? ramp.freq : 50;
-        voltageKv = (10.2 * (f / 50)).toFixed(1);
-        currentA = Math.round(55 + (f / 50) * 208);
+        const ratio = f / 50;
+        phaseVoltageNum = basePhaseV * ratio;
+        voltageKv = (baseLineKv * ratio).toFixed(2);
+        currentNum = 58 + ratio * 236.5;
         freqHz = f.toFixed(1);
-        powerKw = Math.round((f / 50) * 3900);
+        powerNum = ratio * 3385.8;
+        reactiveNum = ratio * 1060.0;
         statusLine = ramp ? "变频拖动升频中" : "变频50Hz带载输出";
         tone = "vsi";
       } else {
-        voltageKv = mState && mState.running ? "10.2" : "0.0";
+        phaseVoltageNum = mState && mState.running ? basePhaseV : 0;
+        voltageKv = mState && mState.running ? baseLineKv.toFixed(2) : "0.00";
         freqHz = mState && mState.running ? "50.0" : "0.0";
         statusLine = physId === "BH06" ? "备用支路分闸" : "切换完成·分闸待命";
         tone = cab.truck === "test" ? "warn" : "open";
@@ -1516,9 +1954,9 @@
           : !derived.tr1Live || c.A01.breaker !== "closed";
         const dual = derived.lvTieConducting && otherOpen;
         voltageKv = "0.40";
-        currentA = dual ? 3120 : 1580;
+        currentNum = dual ? 3120 : 1580;
         freqHz = "50.0";
-        powerKw = dual ? 1940 : 980;
+        powerNum = dual ? 1906 : 953;
         statusLine = "0.4kV 正常供电";
         tone = "live";
       } else {
@@ -1533,9 +1971,9 @@
       cvdLive = derived.lvTieConducting || (cab.truck === "work" && (derived.lvBus1Live || derived.lvBus2Live));
       if (derived.lvTieConducting) {
         voltageKv = "0.40";
-        currentA = 1540;
+        currentNum = 1540;
         freqHz = "50.0";
-        powerKw = 950;
+        powerNum = 948;
         statusLine = "低压母联合闸供电";
         tone = "live";
       } else {
@@ -1546,7 +1984,28 @@
       }
     }
 
+    // 按真实 PM5560 / EasyLogic PM4633 电表小数位数格式化 (Photo 1/4/5/8)
+    let currentStr = "0";
+    let powerStr = "0";
+    if (meterModel === "PM5560") {
+      currentStr = currentNum > 0.05 ? currentNum.toFixed(1) : "0.0";
+      powerStr = Math.abs(powerNum) > 0.05 ? powerNum.toFixed(2) : "0.00";
+    } else if (meterModel === "PM4633") {
+      currentStr = currentNum > 0.01 ? currentNum.toFixed(2) : "0.0000";
+      powerStr = Math.abs(powerNum) > 0.05 ? powerNum.toFixed(1) : "0.0000";
+    } else {
+      currentStr = String(Math.round(currentNum));
+      powerStr = String(Math.round(powerNum));
+    }
+
+    const phaseVoltageStr = isLv ? null : phaseVoltageNum > 0.1 ? phaseVoltageNum.toFixed(1) : "0.0";
+    const sApparent = Math.hypot(powerNum, reactiveNum);
+    const pfStr = sApparent > 1.0 ? (Math.abs(powerNum) / sApparent).toFixed(2) : "1.00";
+
     const doorOpen = Boolean(roomState.doors[physId]);
+    const mvLightOn = Boolean(roomState.mvLights[physId]);
+    const opsCount = roomState.opsCounts[physId] || 0;
+    const opsCountText = pad5(opsCount);
     const keyPresent = Boolean(meta.hasTwoOfOneLock && state.vsi1KeyHolder === physId);
     const keyLockedOut = Boolean(meta.hasTwoOfOneLock && state.vsi1KeyHolder !== physId);
     const siteCode = SITE_CODES[physId] || meta.code;
@@ -1581,14 +2040,118 @@
       ? meta.code + " · " + meta.drawingCode
       : meta.code;
 
+    const envBase = ENV_SENSOR_BASE[physId];
+    const envSensor = !isLv && envBase
+      ? {
+          model: "CD40-3",
+          tempC: String(envBase.tempC),
+          humidityPct: String(envBase.humidityPct),
+          running: true
+        }
+      : null;
+
+    let cvdUnits = [];
+    if (!isLv) {
+      if (meta.kind === "incomer") {
+        const srcId = CABINET_TO_SOURCE[physId];
+        const incomingSideLive = Boolean(state.sources[srcId]);
+        const outgoingSideLive = Boolean(feederLive || (busLive && cab.truck === "work"));
+        cvdUnits = [
+          { id: "outgoing", tag: "OUTGOING SIDE INDICATOR", live: outgoingSideLive },
+          { id: "incoming", tag: "INCOMING SIDE INDICATOR", live: incomingSideLive }
+        ];
+      } else {
+        cvdUnits = [{ id: "main", tag: null, live: Boolean(cvdLive) }];
+      }
+    }
+
+    const motorMode =
+      panelTemplate === "pix_motor" && meta.targetMotor && derived.motors[meta.targetMotor]
+        ? derived.motors[meta.targetMotor].mode
+        : null;
+
     return {
       cabId: physId,
       code: meta.code,
       siteCode: siteCode,
       drawingCode: meta.drawingCode,
       switchNumber: SWITCH_NUMBERS[physId] || null,
-      panelTemplate: getPanelTemplate(physId, meta),
+      panelTemplate: panelTemplate,
+      topHeaderLeft: TOP_HEADER_LEFT[physId] || headerText,
+      middleNameplate: {
+        line1: meta.drawingCode,
+        line2: MIDDLE_DOOR_TITLES[physId] || SHORT_NAMES[physId] || meta.name
+      },
+      ratingPlate: !isLv
+        ? {
+            mfr: "Schneider Electric (Xiamen) Switchgear Equipment Co., Ltd.",
+            spec: "PIX 12kV 1250A 31.5kA/4s LSC2B IP4X",
+            standard: "GB/T3906-2020",
+            date: "2025.06",
+            fqcPassed: true
+          }
+        : null,
+      yellowSafetyCards: isLv
+        ? []
+        : meta.hasBreaker
+        ? ["WARNING", "CAUTION", "Operating Conditions of the VCB"]
+        : ["WARNING", "CAUTION"],
+      meterModel: meterModel,
+      yellowDymoTags: YELLOW_DYMO_TAGS[physId] || [],
+      envSensor: envSensor,
+      testLinks: buildTestLinksSpec(physId, meta, state, derived),
       dualCvd: meta.kind === "incomer",
+      cvdUnits: cvdUnits,
+      semaphores: !isLv
+        ? {
+            truck: cab.truck === "work" ? "red" : "green",
+            breaker: meta.hasBreaker
+              ? cab.breaker === "closed"
+                ? "red_vertical"
+                : "green_horizontal"
+              : null,
+            earth: meta.hasEarth
+              ? cab.earth === "closed"
+                ? "red_vertical"
+                : "green_horizontal"
+              : null
+          }
+        : null,
+      pilotLamps: meta.hasBreaker
+        ? {
+            cbClose: cab.breaker === "closed" && !meta.decommissioned,
+            cbOpen: cab.breaker === "open" && !meta.decommissioned,
+            cbCharged: !meta.decommissioned
+          }
+        : null,
+      knobs: !isLv
+        ? {
+            pistolState: !meta.hasBreaker ? null : cab.breaker === "closed" ? "CLOSE" : "OPEN",
+            pistolAngleRad: !meta.hasBreaker ? 0 : cab.breaker === "closed" ? 0.52 : -0.52,
+            localRemote: "LOCAL",
+            vsiDolMode:
+              panelTemplate === "pix_motor"
+                ? motorMode === "vsi_ramp" || motorMode === "vsi_run"
+                  ? "VSI"
+                  : "DOL"
+                : null,
+            aptPhase: meta.kind === "pt" || meta.kind === "vsi_iso" ? "AB" : null,
+            mvLightOn: mvLightOn
+          }
+        : null,
+      mvLightOn: mvLightOn,
+      opsCount: opsCount,
+      opsCountText: opsCountText,
+      hvxFascia: !isLv
+        ? {
+            hasBreakerFascia: Boolean(meta.hasBreaker),
+            opsCount: opsCount,
+            opsCountText: opsCountText,
+            springCharged: !meta.decommissioned,
+            breakerFlag: !meta.hasBreaker ? null : cab.breaker === "closed" ? "I_RED" : "O_GREEN",
+            interiorLit: mvLightOn
+          }
+        : null,
       magneticPlacard: magneticPlacard,
       specialSticker:
         meta.hasTwoOfOneLock ? "合闸前确认AH04、AH12接地刀在分位" : null,
@@ -1631,10 +2194,16 @@
         : null,
       telemetry: {
         voltageKv: String(voltageKv),
+        phaseVoltageV: phaseVoltageStr,
+        ptPrimaryKv: String(ptPrimaryKv),
+        ptResidualV: String(ptResidualV),
         unitV: unitV,
-        currentA: String(currentA),
+        currentA: currentStr,
         freqHz: String(freqHz),
-        powerKw: String(powerKw),
+        powerKw: powerStr,
+        reactiveKvar: reactiveNum.toFixed(1),
+        powerFactor: pfStr,
+        energyText: ENERGY_READOUTS[physId] || null,
         statusLine: statusLine,
         tone: tone
       },
@@ -1645,7 +2214,7 @@
   }
 
   /**
-   * 校验并执行物理房间操作（前柜门开闭五防联锁、PPE 穿戴核验）
+   * 校验并执行物理房间操作（前柜门开闭五防联锁、高压手车室观察照明灯、机械紧急分闸按钮、PPE 穿戴核验）
    */
   function executePhysicalAction(state, derived, action) {
     ensureDoorsInit();
@@ -1659,6 +2228,51 @@
         msg: roomState.ppeChecked
           ? "个人防护核验已确认：已穿戴 10kV 绝缘靴、绝缘手套与安全帽。"
           : "提示：已取消高压绝缘防护勾选，倒闸作业前请务必穿戴合格绝缘护具。"
+      };
+    }
+
+    if (action.type === "mvLight") {
+      const physId = resolvePhysicalCabId(action.cabId) || action.cabId;
+      const meta = catalog[physId];
+      if (!meta) {
+        return { ok: false, level: "error", msg: "未找到目标开关柜: " + action.cabId };
+      }
+      const nextOn =
+        typeof action.target === "boolean" ? action.target : !roomState.mvLights[physId];
+      roomState.mvLights[physId] = nextOn;
+      return {
+        ok: true,
+        level: "success",
+        msg:
+          (nextOn ? "已旋至 ON 开启 " : "已旋至 OFF 关闭 ") +
+          meta.code +
+          " (" +
+          meta.drawingCode +
+          ") 高压手车室内部观察照明灯 (LIGHTING IN MV ROOM)。"
+      };
+    }
+
+    if (action.type === "mechTripNoop") {
+      const physId = resolvePhysicalCabId(action.cabId) || action.cabId;
+      const meta = catalog[physId];
+      if (!meta) {
+        return { ok: false, level: "error", msg: "未找到目标开关柜: " + action.cabId };
+      }
+      if (meta.decommissioned) {
+        return {
+          ok: false,
+          level: "error",
+          msg: "退运铅封闭锁：G20 (AH20) 原下游 APSA 已拆除并挂牌上锁，禁止触动机械分闸按钮！"
+        };
+      }
+      return {
+        ok: true,
+        level: "warn",
+        msg:
+          meta.code +
+          " (" +
+          meta.drawingCode +
+          ") 断路器当前已在分闸位 (O)，按下机械紧急分闸按钮无动作（机械脱扣机构仅可分闸，不可合闸）。"
       };
     }
 
@@ -1732,6 +2346,7 @@
 
   function syncAfterElectricalAction(action, state, result) {
     ensureDoorsInit();
+    syncBreakerCounters(state);
     if (!result || !result.ok) return;
 
     if (action.type === "vsiKey") {
@@ -1767,6 +2382,7 @@
     const controls = [];
     const badges = [meta.section, vis.stateBadgeText];
     if (vis.switchNumber) badges.push(vis.switchNumber);
+    if (meta.hasBreaker) badges.push("计数 " + vis.opsCountText);
     if (vis.cvdLive) badges.push("CVD9-Q 带电亮");
     if (vis.doorOpen) badges.push("前柜门已开");
 
@@ -1925,6 +2541,22 @@
         target: !vis.doorOpen
       }
     });
+
+    if (vis.panelTemplate !== "lv_acb") {
+      controls.push({
+        id: "mv_light",
+        label: "手车室照明",
+        valueText: vis.mvLightOn ? "ON (已开启)" : "OFF (已关闭)",
+        tone: vis.mvLightOn ? "open" : "neutral",
+        buttonText: vis.mvLightOn ? "旋至 OFF 关灯" : "旋至 ON 开灯",
+        disabled: false,
+        action: {
+          type: "mvLight",
+          cabId: physId,
+          target: !vis.mvLightOn
+        }
+      });
+    }
 
     controls.push({
       id: "ppe_check",
@@ -2144,14 +2776,16 @@
 
   /**
    * 柜体表面真实物理操作热点定义 (getCabinetHotspots / executeCabinetHotspot)
-   * 支持在 3D 柜面上直接对准对应机构部位进行：
-   * - breaker: 断路器分合闸旋钮/开关区
-   * - bztLink: G10 母联柜门 BZTLINK 备自投压板
-   * - truck: 中门手车/抽屉摇把操作孔
-   * - door: 中门右侧高压室柜门把手
-   * - vsiKey: G04 / G12 中门右下 2选1措施锁钥匙孔
-   * - earth: 下门右侧接地刀闸操作轴孔 (ESW)
-   * - groundWire: 进线柜下门临时高压接地线挂接区
+   * 1:1 对齐施耐德 PIX 12kV / EvoPact HVX 柜面真实浮雕机构坐标，且保证同柜全部热点包围盒零重叠：
+   * - breaker: 上门带锁 OPEN/0/CLOSE 分合闸手枪柄旋钮
+   * - mvLight: 上门右下 LIGHTING IN MV ROOM (OFF/ON) 高压手车室内部观察照明旋钮
+   * - bztLink: G10 母联柜上门右侧 BZTLINK 黄铜备自投压板
+   * - mechTrip: 中门深灰饰框右上不锈钢 O 机械紧急分闸按钮 (仅分闸脱扣，已在分位时给出提示不合闸)
+   * - truck: 中门下中带挂锁耳黑色手车摇把滑盖操作孔 (O <-> I)
+   * - vsiKey: G04 / G12 中门右下 2选1措施锁机械锁芯与钥匙
+   * - door: 中门右侧内嵌镀铬门锁把手
+   * - earth: 下门右下 ESW-1208 接地刀闸操作轴孔
+   * - groundWire: 进线柜下门临时高压接地线挂接耳
    */
   function getCabinetHotspots(cabId, state, derived) {
     ensureDoorsInit();
@@ -2166,66 +2800,64 @@
     const cab = state.cabinets[physId];
     const vis = getCabinetVisualState(physId, state, derived);
     const w = placement.dimensions.width;
-    const h = placement.dimensions.height;
     const d = placement.dimensions.depth;
     const isLv = vis.panelTemplate === "lv_acb";
 
     const seamW = w - 0.014;
     const lowH = isLv ? 0.56 : 0.72;
-    const midH = isLv ? 0.86 : 0.84;
     const doorW = seamW;
-    const frontZ = Number((d / 2 + 0.022).toFixed(4));
+    const frontZ = Number((d / 2 + 0.024).toFixed(4));
     const codeLabel = SITE_CODES[physId] ? SITE_CODES[physId] + "(" + meta.code + ")" : meta.code;
 
     const list = [];
 
-    // 1. 断路器分合闸旋钮/按钮操作区 (上部低压继电室门，或 0.4kV ACB 面板)
+    // 1. 带锁 OPEN / 0 / CLOSE 断路器分合闸手枪柄旋钮 (上部低压继电室门，或 0.4kV ACB 面板)
     if (meta.hasBreaker) {
       const isClosed = cab.breaker === "closed";
-      let bx = 0.09;
-      let by = 2.03;
-      let bw = 0.35;
-      let bh = meta.hasBztPlate ? 0.15 : 0.21;
+      let bx = 0.10;
+      let by = 1.94;
+      let bw = 0.17;
+      let bh = 0.17;
 
       if (isLv) {
         bx = 0.0;
         by = 1.66;
-        bw = 0.54;
+        bw = 0.50;
         bh = 0.22;
       } else if (vis.panelTemplate === "pix_motor") {
-        // 电动机柜实景镜像：旋钮与指示灯在左上侧，P343 在右侧
-        bx = -0.19;
-        by = 1.91;
-        bw = 0.34;
-        bh = 0.22;
+        // 电动机柜实景镜像 (Photo 4): 右侧为 P343，左下 CVD9-Q 右侧为 OPEN/0/CLOSE 手枪柄 (801开关)
+        bx = -0.11;
+        by = 1.71;
+        bw = 0.16;
+        bh = 0.16;
       } else if (vis.panelTemplate === "pix_vsi_out") {
-        bx = -0.01;
-        by = 2.05;
-        bw = 0.42;
-        bh = 0.21;
+        bx = 0.08;
+        by = 1.98;
+        bw = 0.18;
+        bh = 0.17;
       } else if (meta.hasBztPlate) {
-        // G10 上移少许，与下方 BZTLINK 压板热点完全错开
-        bx = 0.09;
-        by = 2.05;
-        bw = 0.35;
+        // G10 母联柜: 手枪柄在压板排上方，与下方 BZTLINK 压板留足 4cm 垂直净距
+        bx = 0.10;
+        by = 1.99;
+        bw = 0.17;
         bh = 0.15;
       }
 
-      const swTitle = "断路器开关" + (vis.switchNumber ? " " + vis.switchNumber : "");
-      const stTxt = isClosed ? "合闸位" : "分闸位";
+      const swTitle = "分合闸旋钮" + (vis.switchNumber ? " (" + vis.switchNumber + ")" : "");
+      const stTxt = isClosed ? "合闸位 CLOSE" : "分闸位 OPEN";
       const actTxt = meta.decommissioned
         ? "退运闭锁禁合"
         : isClosed
-        ? "点击分闸"
-        : "点击合闸";
+        ? "点击旋至 OPEN 分闸"
+        : "点击旋至 CLOSE 合闸";
 
       list.push({
         cabId: physId,
         partId: "breaker",
         attachTo: "root",
-        localPos: { x: Number(bx.toFixed(4)), y: Number(by.toFixed(4)), z: frontZ },
+        localPos: { x: Number(bx.toFixed(4)), y: Number(by.toFixed(4)), z: Number((frontZ + 0.010).toFixed(4)) },
         doorLocalPos: null,
-        size: { width: bw, height: bh, depth: 0.055 },
+        size: { width: bw, height: bh, depth: 0.065 },
         partLabel: swTitle,
         stateText: stTxt,
         actionText: actTxt,
@@ -2240,18 +2872,18 @@
       });
     }
 
-    // 2. G10 母联柜门 BZTLINK 备自投压板操作区
+    // 2. G10 母联柜上门 BZTLINK 黄铜铰链压板操作区
     if (meta.hasBztPlate) {
       const bztOn = Boolean(state.bztLink);
-      const stTxt = bztOn ? "已投用" : "已退出";
-      const actTxt = bztOn ? "点击退出压板" : "点击投用压板";
+      const stTxt = bztOn ? "已合上投用" : "已翻开退出";
+      const actTxt = bztOn ? "点击翻开退出压板" : "点击合上投用压板";
       list.push({
         cabId: physId,
         partId: "bztLink",
         attachTo: "root",
-        localPos: { x: 0.10, y: 1.87, z: Number((frontZ + 0.004).toFixed(4)) },
+        localPos: { x: 0.17, y: 1.81, z: Number((frontZ + 0.006).toFixed(4)) },
         doorLocalPos: null,
-        size: { width: 0.34, height: 0.13, depth: 0.055 },
+        size: { width: 0.18, height: 0.13, depth: 0.055 },
         partLabel: "BZTLINK 备自投压板",
         stateText: stTxt,
         actionText: actTxt,
@@ -2265,20 +2897,100 @@
       });
     }
 
-    // 3. 中门手车/抽屉摇把操作孔 (随 doorPivot 旋转，含 G04/G12 避让右侧 2选1 锁芯)
+    // 3. 10kV PIX 上门右下 LIGHTING IN MV ROOM (OFF / ON) 高压手车室照明旋钮
+    if (!isLv) {
+      const lightOn = Boolean(vis.mvLightOn);
+      const lx = vis.panelTemplate === "pix_motor" ? 0.18 : 0.16;
+      const ly = 1.64;
+      const stTxt = lightOn ? "ON (已开启)" : "OFF (已关闭)";
+      const actTxt = lightOn ? "点击旋至 OFF 关闭观察灯" : "点击旋至 ON 点亮手车室";
+      list.push({
+        cabId: physId,
+        partId: "mvLight",
+        attachTo: "root",
+        localPos: { x: lx, y: ly, z: Number((frontZ + 0.008).toFixed(4)) },
+        doorLocalPos: null,
+        size: { width: 0.15, height: 0.13, depth: 0.055 },
+        partLabel: "手车室照明 (LIGHTING IN MV ROOM)",
+        stateText: stTxt,
+        actionText: actTxt,
+        tooltip: codeLabel + " 手车室观察照明 [" + stTxt + "] · " + actTxt,
+        tone: lightOn ? "open" : "neutral",
+        disabled: false,
+        action: {
+          type: "mvLight",
+          cabId: physId,
+          target: !lightOn
+        }
+      });
+    }
+
+    // 4. PIX 中门深灰内饰框右上不锈钢 O 机械紧急分闸按钮 (随 doorPivot 旋转，仅断路器柜具备)
+    if (!isLv && meta.hasBreaker) {
+      const isClosed = cab.breaker === "closed";
+      const doorX = 0.665;
+      const doorY = 0.555;
+      const stTxt = meta.decommissioned
+        ? "退运铅封锁定"
+        : isClosed
+        ? "可机械紧急脱扣"
+        : "已在分位 (O)";
+      const actTxt = meta.decommissioned
+        ? "退运禁止触动"
+        : isClosed
+        ? "点击按下 O 机械紧急分闸"
+        : "分位空按无动作(仅分闸)";
+
+      list.push({
+        cabId: physId,
+        partId: "mechTrip",
+        attachTo: "doorPivot",
+        localPos: {
+          x: Number((-seamW / 2 + doorX).toFixed(4)),
+          y: Number((lowH + doorY).toFixed(4)),
+          z: Number((frontZ + 0.014).toFixed(4))
+        },
+        doorLocalPos: {
+          x: Number(doorX.toFixed(4)),
+          y: doorY,
+          z: 0.038
+        },
+        size: { width: 0.13, height: 0.13, depth: 0.065 },
+        partLabel: "机械紧急分闸按钮 (O)",
+        stateText: stTxt,
+        actionText: actTxt,
+        tooltip: codeLabel + " 机械紧急分闸按钮 (O) [" + stTxt + "] · " + actTxt,
+        tone: meta.decommissioned ? "dead" : isClosed ? "warn" : "neutral",
+        disabled: Boolean(meta.decommissioned),
+        action:
+          !meta.decommissioned && isClosed
+            ? {
+                type: "breaker",
+                cabId: physId,
+                target: "open",
+                via: "mechTrip"
+              }
+            : {
+                type: "mechTripNoop",
+                cabId: physId
+              }
+      });
+    }
+
+    // 5. 中门下中带挂锁耳手车摇把滑盖操作孔 O <-> I (随 doorPivot 旋转，G04/G12 左移避让右侧 2选1 锁芯)
     if (meta.hasTruck) {
       const isWork = cab.truck === "work";
-      const doorX = meta.hasTwoOfOneLock ? doorW * 0.40 : doorW * 0.47;
-      const doorY = 0.13;
-      const tw = meta.hasTwoOfOneLock ? 0.28 : 0.34;
-      const th = 0.18;
-      const pLabel = isLv ? "抽出式框架摇把孔" : "手车摇把操作孔";
-      const stTxt = isWork ? "工作位" : "试验位";
+      const doorX = meta.hasTwoOfOneLock ? doorW * 0.43 : doorW * 0.50;
+      const doorY = 0.12;
+      const tw = meta.hasTwoOfOneLock ? 0.24 : 0.26;
+      const th = 0.16;
+      const pLabel = isLv ? "抽出式框架摇把孔" : "手车摇把滑盖孔 (O/I)";
+      const stTxt = isWork ? "工作位 (I)" : "试验位 (O)";
       const actTxt = meta.decommissioned
         ? "退运锁定试验位"
         : isWork
-        ? "点击摇出至试验位"
-        : "点击摇进至工作位";
+        ? "点击拨开滑盖摇出至试验位"
+        : "点击拨开滑盖摇进至工作位";
 
       list.push({
         cabId: physId,
@@ -2287,12 +2999,12 @@
         localPos: {
           x: Number((-seamW / 2 + doorX).toFixed(4)),
           y: Number((lowH + doorY).toFixed(4)),
-          z: Number((frontZ + 0.012).toFixed(4))
+          z: Number((frontZ + 0.014).toFixed(4))
         },
         doorLocalPos: {
           x: Number(doorX.toFixed(4)),
           y: doorY,
-          z: 0.036
+          z: 0.038
         },
         size: { width: tw, height: th, depth: 0.065 },
         partLabel: pLabel,
@@ -2309,7 +3021,7 @@
       });
     }
 
-    // 4. G04 / G12 专属 2选1措施锁钥匙与锁芯热点 (位于中门右下，随 doorPivot 旋转)
+    // 6. G04 / G12 专属 2选1措施锁钥匙与锁芯热点 (位于中门右下，随 doorPivot 旋转)
     if (meta.hasTwoOfOneLock) {
       const holder = state.vsi1KeyHolder;
       const doorX = doorW * 0.74;
@@ -2355,7 +3067,7 @@
           y: doorY,
           z: 0.052
         },
-        size: { width: 0.22, height: 0.18, depth: 0.085 },
+        size: { width: 0.20, height: 0.16, depth: 0.085 },
         partLabel: "2选1措施锁",
         stateText: stTxt,
         actionText: actTxt,
@@ -2366,10 +3078,10 @@
       });
     }
 
-    // 5. 高压手车室前中门右侧门锁把手 (随 doorPivot 旋转)
+    // 7. 高压手车室前中门右侧镀铬门锁把手 (随 doorPivot 旋转)
     {
-      const doorX = doorW - 0.065;
-      const doorY = Number((midH * 0.50).toFixed(4));
+      const doorX = doorW - 0.060;
+      const doorY = 0.42;
       const stTxt = meta.decommissioned
         ? "铅封锁定"
         : vis.doorOpen
@@ -2395,11 +3107,11 @@
           y: doorY,
           z: 0.042
         },
-        size: { width: 0.14, height: 0.28, depth: 0.075 },
-        partLabel: "前柜门把手",
+        size: { width: 0.11, height: 0.24, depth: 0.075 },
+        partLabel: "前柜门锁把",
         stateText: stTxt,
         actionText: actTxt,
-        tooltip: codeLabel + " 前柜门把手 [" + stTxt + "] · " + actTxt,
+        tooltip: codeLabel + " 前柜门锁把 [" + stTxt + "] · " + actTxt,
         tone: vis.doorOpen ? "warn" : "neutral",
         disabled: Boolean(meta.decommissioned),
         action: {
@@ -2410,7 +3122,7 @@
       });
     }
 
-    // 6. 下门右侧接地刀闸操作轴孔 (ESW-1208，仅 hasEarth === true 柜型)
+    // 8. 下门右下接地刀闸操作轴孔 (ESW-1208，仅 hasEarth === true 柜型)
     if (meta.hasEarth) {
       const eClosed = cab.earth === "closed";
       const stTxt = eClosed ? "合位(已接地)" : "分位";
@@ -2426,12 +3138,12 @@
         attachTo: "root",
         localPos: {
           x: Number((seamW * 0.30).toFixed(4)),
-          y: Number((lowH * 0.36).toFixed(4)),
+          y: Number((lowH * 0.35).toFixed(4)),
           z: Number((frontZ + 0.012).toFixed(4))
         },
         doorLocalPos: null,
-        size: { width: 0.24, height: 0.28, depth: 0.065 },
-        partLabel: "接地刀闸 (ESW)",
+        size: { width: 0.22, height: 0.26, depth: 0.065 },
+        partLabel: "接地刀闸 (ESW-1208)",
         stateText: stTxt,
         actionText: actTxt,
         tooltip: codeLabel + " 接地刀闸 [" + stTxt + "] · " + actTxt,
@@ -2445,7 +3157,7 @@
       });
     }
 
-    // 7. 进线柜下门临时高压接地线挂接点 (G01 / G08 / G22)
+    // 9. 进线柜下门临时高压接地线挂接点 (G01 / G08 / G22)
     if (meta.hasGroundWire) {
       const gw = Boolean(cab.groundWire);
       const stTxt = gw ? "已挂接地线" : "未挂设";
@@ -2461,7 +3173,7 @@
           z: Number((frontZ + 0.016).toFixed(4))
         },
         doorLocalPos: null,
-        size: { width: 0.28, height: 0.30, depth: 0.07 },
+        size: { width: 0.26, height: 0.28, depth: 0.070 },
         partLabel: "临时高压接地线",
         stateText: stTxt,
         actionText: actTxt,
@@ -2530,6 +3242,8 @@
     computeWalkPath: computeWalkPath,
     findInteractableCabinet: findInteractableCabinet,
     isCabinetWithinReach: isCabinetWithinReach,
+    getNearestCabinetId: getNearestCabinetId,
+    getNearbyCabinetIds: getNearbyCabinetIds,
     getCabinetVisualState: getCabinetVisualState,
     getCabinetControls: getCabinetControls,
     getCabinetHotspots: getCabinetHotspots,
