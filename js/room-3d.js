@@ -1363,6 +1363,7 @@
     lastViewMode: "2d",
     aimedCabId: null,
     aimedHotspot: null,
+    centerAimedHotspot: null,
     hoveredHotspotKey: null,
     toastTimer: null,
     expanded: false,
@@ -1380,17 +1381,24 @@
     walkBobPhase: 0,
     walkTarget: null,
     keysDown: {},
-    touchMove: {
-      forward: false,
-      backward: false,
-      left: false,
-      right: false,
-      turnLeft: false,
-      turnRight: false
+
+    // 左下角虚拟摇杆比例控制状态 (独立 pointerId / touchId，与右侧视角拖拽完全隔离)
+    joystick: {
+      mode: null,
+      id: null,
+      cx: 0,
+      cy: 0,
+      maxR: 33,
+      nx: 0,
+      ny: 0
     },
 
-    // 鼠标拖拽 (左键/右键) 与 Pointer Lock 自由视角状态
+    // 鼠标/触控拖拽环视与 Pointer Lock 自由视角状态
     pointerLocked: false,
+    lookMode: null,
+    lookPointerId: null,
+    lookPointerType: "mouse",
+    lookTouchId: null,
     dragging: false,
     dragButton: -1,
     dragStartX: 0,
@@ -1427,7 +1435,10 @@
       handSlot: document.getElementById("room-hand-slot"),
       handTitle: document.getElementById("room-hand-title"),
       toast: document.getElementById("room-toast"),
-      touchControls: document.getElementById("room-touch-controls")
+      joystickZone: document.getElementById("room-joystick-zone"),
+      joystickBase: document.getElementById("room-joystick-base"),
+      joystickKnob: document.getElementById("room-joystick-knob"),
+      mobileActBtn: document.getElementById("room-mobile-act-btn")
     };
   }
 
@@ -3127,28 +3138,106 @@
     return RL.executeCabinetHotspot(cabId, partId);
   }
 
+  function formatMobileActionLabel(hsDesc) {
+    if (!hsDesc) return "";
+    const act = hsDesc.action || {};
+    if (hsDesc.disabled) return "已退运闭锁";
+    switch (hsDesc.partId) {
+      case "breaker":
+        return act.target === "open" ? "操作 · 分闸" : "操作 · 合闸";
+      case "truck":
+        return act.target === "test" ? "操作 · 摇试验位" : "操作 · 摇工作位";
+      case "earth":
+        return act.target === "closed" ? "操作 · 合地刀" : "操作 · 分地刀";
+      case "door":
+        return act.target ? "操作 · 开门" : "操作 · 关门";
+      case "vsiKey":
+        return String(act.op || "").indexOf("take_") === 0 ? "操作 · 取钥匙" : "操作 · 插钥匙";
+      case "bztLink":
+        return act.target ? "操作 · 投压板" : "操作 · 退压板";
+      case "groundWire":
+        return act.target ? "操作 · 挂地线" : "操作 · 拆地线";
+      default:
+        return "操作 · " + (hsDesc.partLabel || "开关");
+    }
+  }
+
+  function syncMobileActionButton(centerHsHit, centerHsDesc) {
+    const dom = getDom();
+    if (!dom.mobileActBtn) return;
+    if (centerHsHit && centerHsDesc) {
+      const label = formatMobileActionLabel(centerHsDesc);
+      sceneApp.centerAimedHotspot = {
+        cabId: centerHsHit.cabId,
+        partId: centerHsHit.partId,
+        label: label,
+        tooltip: centerHsDesc.tooltip,
+        tone: centerHsDesc.tone
+      };
+      if (dom.mobileActBtn.textContent !== label) {
+        dom.mobileActBtn.textContent = label;
+      }
+      dom.mobileActBtn.setAttribute("aria-label", centerHsDesc.tooltip || label);
+      dom.mobileActBtn.classList.toggle("is-live", centerHsDesc.tone === "live");
+      dom.mobileActBtn.classList.toggle("is-warn", centerHsDesc.tone === "warn");
+      dom.mobileActBtn.classList.toggle("is-dead", centerHsDesc.tone === "dead" || Boolean(centerHsDesc.disabled));
+      dom.mobileActBtn.hidden = false;
+    } else {
+      sceneApp.centerAimedHotspot = null;
+      dom.mobileActBtn.hidden = true;
+    }
+  }
+
+  function raycastCenterHotspot() {
+    let hit = raycastHotspotAtNdc(0, 0);
+    if (hit) return hit;
+    // 移动端/准星微小容差回退 (仅在中心点微偏几像素时吸附最近柜面部件，看向空走廊仍返回 null)
+    const offsets = [
+      [0.022, 0],
+      [-0.022, 0],
+      [0, 0.022],
+      [0, -0.022]
+    ];
+    for (let i = 0; i < offsets.length; i++) {
+      hit = raycastHotspotAtNdc(offsets[i][0], offsets[i][1]);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   function updateAimFeedback() {
     const dom = getDom();
     if (!dom.crosshair || !dom.aimPrompt) return;
+
+    const centerHsHit = raycastCenterHotspot();
+    const centerHsDesc = centerHsHit
+      ? lookupHotspotDescriptor(centerHsHit.cabId, centerHsHit.partId)
+      : null;
+    syncMobileActionButton(centerHsHit, centerHsDesc);
 
     let hsHit = null;
     let pointerCabHit = null;
     let pointerFloorHit = null;
 
     if (sceneApp.pointerLocked) {
-      hsHit = raycastHotspotAtNdc(0, 0);
+      hsHit = centerHsHit;
     } else if (sceneApp.pointerInsideCanvas && !sceneApp.dragging) {
       hsHit = raycastHotspotAtNdc(sceneApp.pointerNdc.x, sceneApp.pointerNdc.y);
       pointerCabHit = raycastCabinetAtNdc(sceneApp.pointerNdc.x, sceneApp.pointerNdc.y);
       pointerFloorHit = raycastFloorAtNdc(sceneApp.pointerNdc.x, sceneApp.pointerNdc.y);
       if (!hsHit) {
-        hsHit = raycastHotspotAtNdc(0, 0);
+        hsHit = centerHsHit;
       }
-    } else if (!sceneApp.dragging) {
-      hsHit = raycastHotspotAtNdc(0, 0);
+    } else {
+      hsHit = centerHsHit;
     }
 
-    const hsDesc = hsHit ? lookupHotspotDescriptor(hsHit.cabId, hsHit.partId) : null;
+    const hsDesc =
+      hsHit === centerHsHit
+        ? centerHsDesc
+        : hsHit
+        ? lookupHotspotDescriptor(hsHit.cabId, hsHit.partId)
+        : null;
     sceneApp.aimedHotspot = hsDesc
       ? {
           cabId: hsHit.cabId,
@@ -3230,15 +3319,119 @@
     }
   }
 
+  function resetVirtualJoystick() {
+    const joy = sceneApp.joystick;
+    joy.mode = null;
+    joy.id = null;
+    joy.nx = 0;
+    joy.ny = 0;
+    const dom = getDom();
+    if (dom.joystickZone) dom.joystickZone.classList.remove("is-active");
+    if (dom.joystickKnob) dom.joystickKnob.style.transform = "translate3d(0px, 0px, 0px)";
+  }
+
+  function updateVirtualJoystickPoint(clientX, clientY) {
+    const joy = sceneApp.joystick;
+    const dx = clientX - joy.cx;
+    const dy = clientY - joy.cy;
+    const dist = Math.hypot(dx, dy);
+    const maxR = Math.max(18, joy.maxR || 33);
+    const clamped = Math.min(dist, maxR);
+    const visDx = dist > 0.0001 ? (dx / dist) * clamped : 0;
+    const visDy = dist > 0.0001 ? (dy / dist) * clamped : 0;
+
+    const dom = getDom();
+    if (dom.joystickKnob) {
+      dom.joystickKnob.style.transform =
+        "translate3d(" + visDx.toFixed(1) + "px, " + visDy.toFixed(1) + "px, 0)";
+    }
+
+    const deadzone = 0.12;
+    const norm = clamped / maxR;
+    if (norm <= deadzone || dist <= 0.0001) {
+      joy.nx = 0;
+      joy.ny = 0;
+      return;
+    }
+    const scaled = (norm - deadzone) / (1 - deadzone);
+    joy.nx = (dx / dist) * scaled;
+    joy.ny = (dy / dist) * scaled;
+    sceneApp.glide = null;
+    cancelFloorWalk();
+  }
+
   function bindCanvasInteractionEvents(host) {
     // 阻止右键菜单以便支持右键顺滑拖转视角
     host.addEventListener("contextmenu", function (e) {
       e.preventDefault();
     });
 
-    // 左键/右键拖拽环视 + 左键点击物理机构或地面步行 + Pointer Lock 准星左键直点操作
-    host.addEventListener("mousedown", function (e) {
-      if (e.button !== 0 && e.button !== 2) return;
+    function startLookDrag(mode, id, pointerType, button, clientX, clientY) {
+      sceneApp.lookMode = mode;
+      sceneApp.lookPointerId = mode === "pointer" ? id : null;
+      sceneApp.lookTouchId = mode === "touch" ? id : null;
+      sceneApp.lookPointerType = pointerType || "mouse";
+      sceneApp.dragging = true;
+      sceneApp.dragButton = button;
+      sceneApp.dragStartX = clientX;
+      sceneApp.dragStartY = clientY;
+      sceneApp.dragLastX = clientX;
+      sceneApp.dragLastY = clientY;
+      sceneApp.dragMovedDist = 0;
+      sceneApp.glide = null;
+      host.classList.add("is-dragging");
+    }
+
+    function moveLookDrag(clientX, clientY) {
+      const dx = clientX - sceneApp.dragLastX;
+      const dy = clientY - sceneApp.dragLastY;
+      sceneApp.dragLastX = clientX;
+      sceneApp.dragLastY = clientY;
+      sceneApp.dragMovedDist += Math.hypot(dx, dy);
+
+      const isTouch = sceneApp.lookPointerType === "touch";
+      const yawSens = isTouch ? 0.0044 : DRAG_LOOK_SENSITIVITY;
+      const pitchSens = isTouch ? 0.0038 : DRAG_LOOK_SENSITIVITY;
+      sceneApp.targetYawRad = normalizeAngle(sceneApp.targetYawRad - dx * yawSens);
+      sceneApp.targetPitchRad = clamp(
+        sceneApp.targetPitchRad - dy * pitchSens,
+        MIN_PITCH,
+        MAX_PITCH
+      );
+    }
+
+    function endLookDrag(clientX, clientY, allowClick) {
+      const isTouch = sceneApp.lookPointerType === "touch";
+      const tapThreshold = isTouch ? 10 : 5;
+      const wasTap = allowClick && sceneApp.dragButton === 0 && sceneApp.dragMovedDist < tapThreshold;
+      sceneApp.lookMode = null;
+      sceneApp.lookPointerId = null;
+      sceneApp.lookTouchId = null;
+      sceneApp.dragging = false;
+      sceneApp.dragButton = -1;
+      host.classList.remove("is-dragging");
+
+      if (wasTap) {
+        const rect = host.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        ) {
+          const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+          const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+          handleCanvasClickAtNdc(nx, ny);
+        }
+      }
+    }
+
+    // 统一 Pointer Events：支持桌面鼠标拖转与手机多指独立拖拽环视 (与左下角摇杆互不干扰)
+    host.addEventListener("pointerdown", function (e) {
+      const isMouse = e.pointerType === "mouse";
+      if (isMouse && e.button !== 0 && e.button !== 2) return;
       focusCanvasHost();
 
       if (sceneApp.pointerLocked) {
@@ -3256,15 +3449,55 @@
         return;
       }
 
-      sceneApp.dragging = true;
-      sceneApp.dragButton = e.button;
-      sceneApp.dragStartX = e.clientX;
-      sceneApp.dragStartY = e.clientY;
-      sceneApp.dragLastX = e.clientX;
-      sceneApp.dragLastY = e.clientY;
-      sceneApp.dragMovedDist = 0;
-      sceneApp.glide = null;
-      host.classList.add("is-dragging");
+      if (sceneApp.joystick.mode === "pointer" && e.pointerId === sceneApp.joystick.id) return;
+      if (sceneApp.lookMode !== null) return;
+
+      startLookDrag(
+        "pointer",
+        e.pointerId,
+        e.pointerType || "mouse",
+        isMouse ? e.button : 0,
+        e.clientX,
+        e.clientY
+      );
+    });
+
+    window.addEventListener("pointermove", function (e) {
+      if (!sceneApp.running) return;
+      if (sceneApp.pointerLocked) return;
+
+      if (e.pointerType === "mouse") {
+        const rect = host.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          sceneApp.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          sceneApp.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        }
+      }
+
+      if (sceneApp.lookMode === "pointer" && e.pointerId === sceneApp.lookPointerId) {
+        moveLookDrag(e.clientX, e.clientY);
+      }
+    });
+
+    window.addEventListener("pointerup", function (e) {
+      if (sceneApp.lookMode === "pointer" && e.pointerId === sceneApp.lookPointerId) {
+        endLookDrag(e.clientX, e.clientY, true);
+      }
+    });
+
+    window.addEventListener("pointercancel", function (e) {
+      if (sceneApp.lookMode === "pointer" && e.pointerId === sceneApp.lookPointerId) {
+        endLookDrag(e.clientX, e.clientY, false);
+      }
+    });
+
+    // Mouse Events 兼容路径 (Pointer Lock 环视 + 未触发 PointerEvent 的脚本合成鼠标事件)
+    host.addEventListener("mousedown", function (e) {
+      if (e.button !== 0 && e.button !== 2) return;
+      if (sceneApp.pointerLocked) return;
+      if (sceneApp.lookMode !== null) return;
+      focusCanvasHost();
+      startLookDrag("mouse", null, "mouse", e.button, e.clientX, e.clientY);
     });
 
     window.addEventListener("mousemove", function (e) {
@@ -3291,44 +3524,78 @@
         sceneApp.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       }
 
-      if (!sceneApp.dragging) return;
-      const dx = e.clientX - sceneApp.dragLastX;
-      const dy = e.clientY - sceneApp.dragLastY;
-      sceneApp.dragLastX = e.clientX;
-      sceneApp.dragLastY = e.clientY;
-      sceneApp.dragMovedDist += Math.hypot(dx, dy);
-
-      sceneApp.targetYawRad = normalizeAngle(
-        sceneApp.targetYawRad - dx * DRAG_LOOK_SENSITIVITY
-      );
-      sceneApp.targetPitchRad = clamp(
-        sceneApp.targetPitchRad - dy * DRAG_LOOK_SENSITIVITY,
-        MIN_PITCH,
-        MAX_PITCH
-      );
+      if (sceneApp.lookMode === "mouse") {
+        moveLookDrag(e.clientX, e.clientY);
+      }
     });
 
     window.addEventListener("mouseup", function (e) {
-      if (!sceneApp.dragging) return;
-      const wasLeftClick = sceneApp.dragButton === 0 && sceneApp.dragMovedDist < 5;
-      sceneApp.dragging = false;
-      sceneApp.dragButton = -1;
-      host.classList.remove("is-dragging");
-
-      if (wasLeftClick) {
-        const rect = host.getBoundingClientRect();
-        if (
-          e.clientX >= rect.left &&
-          e.clientX <= rect.right &&
-          e.clientY >= rect.top &&
-          e.clientY <= rect.bottom
-        ) {
-          const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-          const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-          handleCanvasClickAtNdc(nx, ny);
-        }
+      if (sceneApp.lookMode === "mouse") {
+        endLookDrag(e.clientX, e.clientY, true);
       }
     });
+
+    // Touch Events 多指兼容路径 (供不支持或未合成 PointerEvent 的触控事件使用，支持左手摇杆同时右手拖转视角)
+    host.addEventListener(
+      "touchstart",
+      function (e) {
+        if (sceneApp.lookMode !== null) return;
+        for (let i = 0; i < e.changedTouches.length; i++) {
+          const t = e.changedTouches[i];
+          if (sceneApp.joystick.mode === "touch" && t.identifier === sceneApp.joystick.id) {
+            continue;
+          }
+          startLookDrag("touch", t.identifier, "touch", 0, t.clientX, t.clientY);
+          break;
+        }
+      },
+      { passive: true }
+    );
+
+    window.addEventListener(
+      "touchmove",
+      function (e) {
+        if (sceneApp.lookMode !== "touch") return;
+        for (let i = 0; i < e.touches.length; i++) {
+          const t = e.touches[i];
+          if (t.identifier === sceneApp.lookTouchId) {
+            moveLookDrag(t.clientX, t.clientY);
+            break;
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    window.addEventListener(
+      "touchend",
+      function (e) {
+        if (sceneApp.lookMode !== "touch") return;
+        for (let i = 0; i < e.changedTouches.length; i++) {
+          const t = e.changedTouches[i];
+          if (t.identifier === sceneApp.lookTouchId) {
+            endLookDrag(t.clientX, t.clientY, true);
+            break;
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    window.addEventListener(
+      "touchcancel",
+      function (e) {
+        if (sceneApp.lookMode !== "touch") return;
+        for (let i = 0; i < e.changedTouches.length; i++) {
+          const t = e.changedTouches[i];
+          if (t.identifier === sceneApp.lookTouchId) {
+            endLookDrag(t.clientX, t.clientY, false);
+            break;
+          }
+        }
+      },
+      { passive: true }
+    );
 
     // 鼠标滚轮前后平滑漫游 (拦截页面滚动)
     host.addEventListener(
@@ -3352,70 +3619,6 @@
     host.addEventListener("mouseleave", function () {
       sceneApp.pointerInsideCanvas = false;
     });
-
-    // 移动端单指拖动环视 + 轻点柜面物理部件操作
-    let touchId = null;
-    host.addEventListener(
-      "touchstart",
-      function (e) {
-        if (e.touches.length !== 1) return;
-        const t = e.touches[0];
-        touchId = t.identifier;
-        sceneApp.dragStartX = t.clientX;
-        sceneApp.dragStartY = t.clientY;
-        sceneApp.dragLastX = t.clientX;
-        sceneApp.dragLastY = t.clientY;
-        sceneApp.dragMovedDist = 0;
-        sceneApp.glide = null;
-      },
-      { passive: true }
-    );
-
-    host.addEventListener(
-      "touchmove",
-      function (e) {
-        if (touchId === null) return;
-        for (let i = 0; i < e.touches.length; i++) {
-          const t = e.touches[i];
-          if (t.identifier === touchId) {
-            const dx = t.clientX - sceneApp.dragLastX;
-            const dy = t.clientY - sceneApp.dragLastY;
-            sceneApp.dragLastX = t.clientX;
-            sceneApp.dragLastY = t.clientY;
-            sceneApp.dragMovedDist += Math.hypot(dx, dy);
-            sceneApp.targetYawRad = normalizeAngle(sceneApp.targetYawRad - dx * 0.0044);
-            sceneApp.targetPitchRad = clamp(
-              sceneApp.targetPitchRad - dy * 0.0038,
-              MIN_PITCH,
-              MAX_PITCH
-            );
-            break;
-          }
-        }
-      },
-      { passive: true }
-    );
-
-    host.addEventListener(
-      "touchend",
-      function (e) {
-        if (touchId === null) return;
-        for (let i = 0; i < e.changedTouches.length; i++) {
-          const t = e.changedTouches[i];
-          if (t.identifier === touchId) {
-            touchId = null;
-            if (sceneApp.dragMovedDist < 10) {
-              const rect = host.getBoundingClientRect();
-              const nx = ((t.clientX - rect.left) / rect.width) * 2 - 1;
-              const ny = -((t.clientY - rect.top) / rect.height) * 2 + 1;
-              handleCanvasClickAtNdc(nx, ny);
-            }
-            break;
-          }
-        }
-      },
-      { passive: true }
-    );
 
     document.addEventListener("pointerlockchange", function () {
       const locked = document.pointerLockElement === host;
@@ -3449,16 +3652,14 @@
     sceneApp.velZ = 0;
     sceneApp.yawVel = 0;
     sceneApp.wheelImpulse = 0;
+    sceneApp.lookMode = null;
+    sceneApp.lookPointerId = null;
+    sceneApp.lookTouchId = null;
+    sceneApp.dragging = false;
+    sceneApp.dragButton = -1;
+    resetVirtualJoystick();
     cancelFloorWalk();
     setHoveredHotspotHighlight(null, null);
-    sceneApp.touchMove = {
-      forward: false,
-      backward: false,
-      left: false,
-      right: false,
-      turnLeft: false,
-      turnRight: false
-    };
   }
 
   function tick(nowMs) {
@@ -3493,11 +3694,11 @@
     } else {
       // 2. 自由漫游物理驱动 + 临界阻尼视角微平滑
       const k = sceneApp.keysDown;
-      const tm = sceneApp.touchMove;
+      const joy = sceneApp.joystick;
 
       let turnDir = 0;
-      if (k.KeyQ || k.ArrowLeft || tm.turnLeft) turnDir += 1;
-      if (k.KeyE || k.ArrowRight || tm.turnRight) turnDir -= 1;
+      if (k.KeyQ || k.ArrowLeft) turnDir += 1;
+      if (k.KeyE || k.ArrowRight) turnDir -= 1;
 
       const targetYawVel = turnDir * PLAYER_TURN_SPEED;
       const yawLerp = REDUCED_MOTION ? 1 : 1 - Math.exp(-16 * dt);
@@ -3513,14 +3714,19 @@
       sceneApp.yawRad = lerpAngle(sceneApp.yawRad, sceneApp.targetYawRad, lookAlpha);
       sceneApp.pitchRad += (sceneApp.targetPitchRad - sceneApp.pitchRad) * lookAlpha;
 
-      let moveF = 0;
-      let moveR = 0;
-      if (k.KeyW || k.ArrowUp || tm.forward) moveF += 1;
-      if (k.KeyS || k.ArrowDown || tm.backward) moveF -= 1;
-      if (k.KeyD || tm.right) moveR += 1;
-      if (k.KeyA || tm.left) moveR -= 1;
+      let keyF = 0;
+      let keyR = 0;
+      if (k.KeyW || k.ArrowUp) keyF += 1;
+      if (k.KeyS || k.ArrowDown) keyF -= 1;
+      if (k.KeyD) keyR += 1;
+      if (k.KeyA) keyR -= 1;
 
-      const manualInput = moveF !== 0 || moveR !== 0 || Math.abs(sceneApp.wheelImpulse) > 0.03;
+      const joyF = -joy.ny;
+      const joyR = joy.nx;
+      const joyMag = Math.hypot(joyF, joyR);
+
+      const manualInput =
+        keyF !== 0 || keyR !== 0 || joyMag > 0.001 || Math.abs(sceneApp.wheelImpulse) > 0.03;
       if (manualInput && sceneApp.walkTarget) {
         cancelFloorWalk();
       }
@@ -3533,13 +3739,21 @@
       let targetVx = 0;
       let targetVz = 0;
 
-      if (moveF !== 0 || moveR !== 0) {
-        const mag = Math.hypot(moveF, moveR);
-        moveF /= mag;
-        moveR /= mag;
+      if (keyF !== 0 || keyR !== 0) {
+        const mag = Math.hypot(keyF, keyR);
+        keyF /= mag;
+        keyR /= mag;
         const speed = k.ShiftLeft || k.ShiftRight ? PLAYER_SPRINT_SPEED : PLAYER_WALK_SPEED;
-        targetVx += (fwdX * moveF + rightX * moveR) * speed;
-        targetVz += (fwdZ * moveF + rightZ * moveR) * speed;
+        targetVx += (fwdX * keyF + rightX * keyR) * speed;
+        targetVz += (fwdZ * keyF + rightZ * keyR) * speed;
+      } else if (joyMag > 0.001) {
+        const clampedMag = Math.min(1, joyMag);
+        const unitF = joyF / joyMag;
+        const unitR = joyR / joyMag;
+        // 比例摇杆速度：轻推精细对位，推至外圈平滑提速至快步漫游
+        const joySpeed = clampedMag * (PLAYER_WALK_SPEED + 1.05 * clampedMag);
+        targetVx += (fwdX * unitF + rightX * unitR) * joySpeed;
+        targetVz += (fwdZ * unitF + rightZ * unitR) * joySpeed;
       }
 
       if (Math.abs(sceneApp.wheelImpulse) > 0.02) {
@@ -3902,32 +4116,130 @@
       });
     }
 
-    // 移动端触控漫游操控盘
-    if (dom.touchControls) {
-      dom.touchControls.querySelectorAll("[data-move]").forEach(function (btn) {
-        const dir = btn.getAttribute("data-move");
-        function setPressed(on) {
-          sceneApp.touchMove[dir] = on;
-          btn.classList.toggle("is-pressed", on);
-          if (on) {
-            sceneApp.glide = null;
-            cancelFloorWalk();
+    // 移动端左下角 360° 虚拟摇杆 (独立多指跟踪，与右侧视角拖拽完全隔离)
+    if (dom.joystickZone && dom.joystickBase && dom.joystickKnob) {
+      const zone = dom.joystickZone;
+      const base = dom.joystickBase;
+
+      function initJoystickCenter() {
+        const br = base.getBoundingClientRect();
+        const kr = dom.joystickKnob.getBoundingClientRect();
+        sceneApp.joystick.cx = br.left + br.width / 2;
+        sceneApp.joystick.cy = br.top + br.height / 2;
+        const knobHalf = kr.width > 0 ? kr.width / 2 : 23;
+        sceneApp.joystick.maxR = Math.max(20, br.width / 2 - knobHalf);
+      }
+
+      zone.addEventListener("pointerdown", function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+        if (sceneApp.joystick.mode !== null) return;
+        focusCanvasHost();
+        initJoystickCenter();
+        sceneApp.joystick.mode = "pointer";
+        sceneApp.joystick.id = e.pointerId;
+        zone.classList.add("is-active");
+        if (typeof zone.setPointerCapture === "function") {
+          try {
+            zone.setPointerCapture(e.pointerId);
+          } catch (err) {
+            // ignore synthetic pointerId capture errors
           }
         }
-        btn.addEventListener("pointerdown", function (e) {
-          e.preventDefault();
+        updateVirtualJoystickPoint(e.clientX, e.clientY);
+      });
+
+      function onJoyPointerMove(e) {
+        if (sceneApp.joystick.mode !== "pointer" || e.pointerId !== sceneApp.joystick.id) return;
+        e.stopPropagation();
+        updateVirtualJoystickPoint(e.clientX, e.clientY);
+      }
+
+      function onJoyPointerEnd(e) {
+        if (sceneApp.joystick.mode !== "pointer" || e.pointerId !== sceneApp.joystick.id) return;
+        e.stopPropagation();
+        resetVirtualJoystick();
+      }
+
+      zone.addEventListener("pointermove", onJoyPointerMove);
+      zone.addEventListener("pointerup", onJoyPointerEnd);
+      zone.addEventListener("pointercancel", onJoyPointerEnd);
+      window.addEventListener("pointermove", onJoyPointerMove);
+      window.addEventListener("pointerup", onJoyPointerEnd);
+      window.addEventListener("pointercancel", onJoyPointerEnd);
+
+      zone.addEventListener(
+        "touchstart",
+        function (e) {
+          e.stopPropagation();
+          if (sceneApp.joystick.mode !== null) return;
+          if (e.cancelable) e.preventDefault();
+          const t = e.changedTouches && e.changedTouches[0];
+          if (!t) return;
           focusCanvasHost();
-          setPressed(true);
-        });
-        btn.addEventListener("pointerup", function () {
-          setPressed(false);
-        });
-        btn.addEventListener("pointercancel", function () {
-          setPressed(false);
-        });
-        btn.addEventListener("pointerleave", function () {
-          setPressed(false);
-        });
+          initJoystickCenter();
+          sceneApp.joystick.mode = "touch";
+          sceneApp.joystick.id = t.identifier;
+          zone.classList.add("is-active");
+          updateVirtualJoystickPoint(t.clientX, t.clientY);
+        },
+        { passive: false }
+      );
+
+      function onJoyTouchMove(e) {
+        if (sceneApp.joystick.mode !== "touch") return;
+        for (let i = 0; i < e.touches.length; i++) {
+          const t = e.touches[i];
+          if (t.identifier === sceneApp.joystick.id) {
+            e.stopPropagation();
+            if (e.cancelable) e.preventDefault();
+            updateVirtualJoystickPoint(t.clientX, t.clientY);
+            break;
+          }
+        }
+      }
+
+      function onJoyTouchEnd(e) {
+        if (sceneApp.joystick.mode !== "touch") return;
+        for (let i = 0; i < e.changedTouches.length; i++) {
+          if (e.changedTouches[i].identifier === sceneApp.joystick.id) {
+            e.stopPropagation();
+            resetVirtualJoystick();
+            break;
+          }
+        }
+      }
+
+      zone.addEventListener("touchmove", onJoyTouchMove, { passive: false });
+      zone.addEventListener("touchend", onJoyTouchEnd, { passive: true });
+      zone.addEventListener("touchcancel", onJoyTouchEnd, { passive: true });
+      window.addEventListener("touchmove", onJoyTouchMove, { passive: false });
+      window.addEventListener("touchend", onJoyTouchEnd, { passive: true });
+      window.addEventListener("touchcancel", onJoyTouchEnd, { passive: true });
+
+      zone.addEventListener("mousedown", function (e) {
+        e.stopPropagation();
+      });
+    }
+
+    // 移动端右下角情景操作按钮 (点击直触瞄准部件，不触发视角拖拽)
+    if (dom.mobileActBtn) {
+      ["pointerdown", "mousedown", "touchstart", "touchend"].forEach(function (evName) {
+        dom.mobileActBtn.addEventListener(
+          evName,
+          function (e) {
+            e.stopPropagation();
+          },
+          { passive: true }
+        );
+      });
+      dom.mobileActBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        const target = sceneApp.centerAimedHotspot || raycastHotspotAtNdc(0, 0);
+        if (target) {
+          triggerHotspotAction(target.cabId, target.partId);
+        }
       });
     }
 
@@ -4017,12 +4329,13 @@
 
     window.addEventListener("blur", function () {
       sceneApp.keysDown = {};
+      sceneApp.lookMode = null;
+      sceneApp.lookPointerId = null;
+      sceneApp.lookTouchId = null;
       sceneApp.dragging = false;
       sceneApp.dragButton = -1;
       sceneApp.wheelImpulse = 0;
-      Object.keys(sceneApp.touchMove).forEach(function (k) {
-        sceneApp.touchMove[k] = false;
-      });
+      resetVirtualJoystick();
     });
   }
 
@@ -4072,7 +4385,12 @@
         sceneApp.pitchRad = np;
         sceneApp.targetPitchRad = np;
       }
+      sceneApp.velX = 0;
+      sceneApp.velZ = 0;
+      sceneApp.yawVel = 0;
+      sceneApp.wheelImpulse = 0;
       sceneApp.glide = null;
+      cancelFloorWalk();
       syncCameraTransform();
     },
     teleportToCabinet: function (cabId) {
@@ -4080,6 +4398,16 @@
     },
     getAimedHotspot: function () {
       return sceneApp.aimedHotspot;
+    },
+    getCenterAimedHotspot: function () {
+      return sceneApp.centerAimedHotspot;
+    },
+    getJoystickState: function () {
+      return {
+        active: sceneApp.joystick.mode !== null,
+        nx: Number(sceneApp.joystick.nx.toFixed(3)),
+        ny: Number(sceneApp.joystick.ny.toFixed(3))
+      };
     },
     getHotspotCount: function () {
       return Object.keys(sceneApp.hotspotRecords).length;

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css?v=20261230r4">
-  <link rel="stylesheet" href="css/room-3d.css?v=20261230r6">
+  <link rel="stylesheet" href="css/room-3d.css?v=20261230r7">
 </head>
 <body>
   <header class="site-header">
@@ -175,14 +175,17 @@
 
               <div class="room-toast" id="room-toast" hidden role="status" aria-live="assertive"></div>
 
-              <div class="room-touch-controls" id="room-touch-controls" aria-label="移动端触控漫游操控盘">
-                <button type="button" class="touch-dpad-btn" data-move="turnLeft" aria-label="向左转向">左转</button>
-                <button type="button" class="touch-dpad-btn is-main" data-move="forward" aria-label="向前行走">前进</button>
-                <button type="button" class="touch-dpad-btn" data-move="turnRight" aria-label="向右转向">右转</button>
-                <button type="button" class="touch-dpad-btn" data-move="left" aria-label="向左平移">左移</button>
-                <button type="button" class="touch-dpad-btn is-main" data-move="backward" aria-label="向后退步">后退</button>
-                <button type="button" class="touch-dpad-btn" data-move="right" aria-label="向右平移">右移</button>
+              <div class="room-joystick-zone" id="room-joystick-zone" aria-label="移动端虚拟摇杆">
+                <div class="room-joystick-base" id="room-joystick-base">
+                  <span class="room-joystick-dir is-n" aria-hidden="true"></span>
+                  <span class="room-joystick-dir is-s" aria-hidden="true"></span>
+                  <span class="room-joystick-dir is-w" aria-hidden="true"></span>
+                  <span class="room-joystick-dir is-e" aria-hidden="true"></span>
+                  <div class="room-joystick-knob" id="room-joystick-knob"></div>
+                </div>
               </div>
+
+              <button type="button" class="room-mobile-act-btn" id="room-mobile-act-btn" hidden aria-label="执行当前瞄准部件操作">操作</button>
             </div>
           </div>
 
@@ -257,6 +260,6 @@
   <script defer src="js/room-logic.js?v=20261230r5"></script>
   <script defer src="js/app.js?v=20261230r5"></script>
   <script defer src="js/vendor/three.min.js?v=20261230r4"></script>
-  <script defer src="js/room-3d.js?v=20261230r6"></script>
+  <script defer src="js/room-3d.js?v=20261230r7"></script>
 </body>
 </html>
