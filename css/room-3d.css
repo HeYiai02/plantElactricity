@@ -1,0 +1,397 @@
+/* 配电间第一视角三维沉浸漫游视图与极简交互提示样式 */
+
+.room-toolbar {
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.room-toolbar-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.room-toolbar-actions .icon-btn.is-primary-tool {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.room-toolbar-actions .icon-btn.is-primary-tool:hover {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #ffffff;
+}
+
+.room-toolbar-actions .icon-btn.is-active {
+  background-color: #0f1d2e;
+  border-color: #0f1d2e;
+  color: #ffffff;
+}
+
+.room-toolbar-hint {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+/* 三维全宽沉浸舞台 */
+.room-3d-stage {
+  position: relative;
+  width: 100%;
+  height: 640px;
+  min-height: 480px;
+  background-color: #1c2430;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+
+body.room-3d-fs-lock {
+  overflow: hidden;
+}
+
+.room-3d-stage.is-expanded {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
+  z-index: 9999;
+  border-radius: 0;
+}
+
+.room-3d-stage:fullscreen,
+.room-3d-stage:-webkit-full-screen {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.room-3d-canvas-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.room-3d-canvas-host:focus {
+  outline: none;
+}
+
+.room-3d-canvas-host.is-dragging {
+  cursor: grabbing;
+}
+
+.room-3d-canvas-host.is-aiming {
+  cursor: pointer;
+}
+
+.room-3d-canvas-host.is-floor-walkable {
+  cursor: cell;
+}
+
+.room-3d-canvas-host canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* WebGL 降级提示面板 */
+.room-3d-fallback {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  text-align: center;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.room-3d-fallback h3 {
+  font-size: var(--text-heading);
+  margin-bottom: 0.5rem;
+}
+
+.room-3d-fallback p {
+  font-size: var(--text-body);
+  color: var(--text-secondary);
+  max-width: 48ch;
+  margin-bottom: 1.25rem;
+}
+
+.room-fallback-btn {
+  width: auto;
+  min-width: 220px;
+}
+
+/* 极简 HUD 浮层（不遮挡走廊视野，非交互区透传事件到 3D 画布） */
+.room-hud-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* 极简中心准星圆点 */
+.room-crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 140ms var(--ease-out);
+}
+
+.room-crosshair .crosshair-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 0 0 1.5px rgba(15, 29, 46, 0.65);
+  transition: width 140ms var(--ease-out), height 140ms var(--ease-out), background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.room-crosshair.is-locked-target {
+  transform: translate(-50%, -50%) scale(1.25);
+}
+
+.room-crosshair.is-locked-target .crosshair-dot {
+  width: 8px;
+  height: 8px;
+  background-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(15, 29, 46, 0.85), 0 0 8px rgba(56, 189, 248, 0.8);
+}
+
+/* 极简单行部件悬停提示（仅瞄准可操作开关/摇孔/地刀/锁芯时出现） */
+.room-aim-prompt {
+  position: absolute;
+  top: calc(50% + 18px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.28rem 0.72rem;
+  background-color: rgba(15, 29, 46, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  border-radius: 4px;
+  color: #f8fafc;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: calc(100% - 2rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 右上角极简挂件（仅全屏退出钮与手持 2选1 钥匙条按需显示，避开手机刘海与状态栏安全区） */
+.room-top-right-overlay {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top, 12px));
+  right: max(12px, env(safe-area-inset-right, 12px));
+  max-width: calc(100% - 24px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: auto;
+  z-index: 25;
+}
+
+.room-exit-fs-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0.5rem 1rem;
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #ffffff;
+  background-color: rgba(15, 29, 46, 0.9);
+  border: 1.5px solid rgba(226, 232, 240, 0.78);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.room-exit-fs-btn[hidden] {
+  display: none !important;
+}
+
+.room-exit-fs-btn:hover {
+  background-color: rgba(30, 41, 59, 0.98);
+  border-color: #38bdf8;
+}
+
+.room-exit-fs-btn:active {
+  background-color: #0284c7;
+  border-color: #7dd3fc;
+  transform: scale(0.97);
+}
+
+.room-exit-fs-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.room-hand-slot {
+  padding: 0.32rem 0.72rem;
+  background-color: rgba(120, 53, 15, 0.92);
+  border: 1px solid #f59e0b;
+  border-left: 3px solid #fbbf24;
+  border-radius: 4px;
+  color: #fffbeb;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+/* 底部居中极简操作与五防联锁单行提示条（自动淡出） */
+.room-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  max-width: min(640px, calc(100% - 24px));
+  padding: 0.48rem 0.95rem;
+  background-color: rgba(15, 29, 46, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  border-left: 4px solid #38bdf8;
+  border-radius: 4px;
+  color: #f8fafc;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.4;
+  box-shadow: 0 6px 20px rgba(15, 29, 46, 0.32);
+  pointer-events: auto;
+  z-index: 20;
+}
+
+.room-toast.is-error {
+  background-color: rgba(127, 29, 29, 0.94);
+  border-color: #f87171;
+  border-left-color: #ef4444;
+  color: #fef2f2;
+}
+
+.room-toast.is-success {
+  background-color: rgba(20, 83, 45, 0.92);
+  border-color: #4ade80;
+  border-left-color: #22c55e;
+  color: #f0fdf4;
+}
+
+.room-toast.is-warn {
+  background-color: rgba(120, 53, 15, 0.92);
+  border-color: #fbbf24;
+  border-left-color: #f59e0b;
+  color: #fffbeb;
+}
+
+/* 触屏漫游操控盘：桌面端默认隐藏以保证画面纯粹沉浸，仅在手机/触屏端显示 */
+.room-touch-controls {
+  display: none;
+  grid-template-columns: repeat(3, 52px);
+  grid-template-rows: repeat(2, 36px);
+  gap: 4px;
+  position: absolute;
+  right: max(10px, env(safe-area-inset-right, 10px));
+  bottom: max(10px, env(safe-area-inset-bottom, 10px));
+  padding: 5px;
+  background-color: rgba(15, 29, 46, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 6px;
+  pointer-events: auto;
+  z-index: 16;
+}
+
+.touch-dpad-btn {
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: #e2e8f0;
+  background-color: rgba(30, 41, 59, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 4px;
+  padding: 0;
+  cursor: pointer;
+  touch-action: none;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.touch-dpad-btn.is-main {
+  color: #ffffff;
+  background-color: rgba(0, 90, 156, 0.78);
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.touch-dpad-btn:active,
+.touch-dpad-btn.is-pressed {
+  background-color: var(--accent);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+@media (max-width: 960px) {
+  .room-3d-stage {
+    height: 520px;
+  }
+
+  .room-toolbar-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .room-3d-stage {
+    height: 450px;
+    min-height: 380px;
+  }
+
+  .room-touch-controls {
+    display: grid;
+  }
+
+  .room-toast {
+    bottom: 98px;
+    max-width: calc(100% - 16px);
+  }
+}
+
+@media (pointer: coarse) {
+  .room-touch-controls {
+    display: grid;
+  }
+
+  .room-toast {
+    bottom: 98px;
+    max-width: calc(100% - 24px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-crosshair,
+  .room-crosshair .crosshair-dot,
+  .room-exit-fs-btn,
+  .touch-dpad-btn {
+    transition-duration: 0.01ms !important;
+  }
+}

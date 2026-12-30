@@ -2,12 +2,14 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>液空东莞 S19 高低压配电与倒闸操作仿真平台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23005a9c'/%3E%3Cpath d='M18 4L8 18h7l-1 10 10-14h-7l1-10z' fill='%23ffffff'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/styles.css?v=20261230r4">
+  <link rel="stylesheet" href="css/room-3d.css?v=20261230r6">
 </head>
 <body>
   <header class="site-header">
@@ -16,26 +18,28 @@
         S19 高低压配电仿真台
         <span class="brand-sub">10kV 三段母线 · 变频一拖二 · TCN 制氮供气系统</span>
       </a>
-      <nav class="main-nav" aria-label="主导航">
-        <a href="#simulator">一次系统图与倒闸模拟</a>
-        <a href="#vsi-guide">变频「一带二」拆解</a>
-        <a href="#power-rules">送电流程与柜号对照</a>
-      </nav>
     </div>
   </header>
 
   <main class="page-shell">
-    <!-- 第一屏直入核心一次系统图与倒闸仿真工作台 -->
+    <!-- 第一屏直入全宽一次系统图 / 第一视角三维配电间主舞台 -->
     <section id="simulator" aria-labelledby="workbench-heading">
       <div class="workbench-top">
         <div class="workbench-title-group">
           <h1 id="workbench-heading">直观掌握 10kV/0.4kV 送电脉络与安全倒闸顺序</h1>
           <p class="workbench-subtitle">
-            融合 PIX-09504-SLD 一次接线图、PRO-351 操作规程与空压机应急操作表。点击图中任意开关柜即可核对五防闭锁、模拟手车摇进摇出、切换 2选1 钥匙或演练母联倒闸。
+            融合 PIX-09504-SLD 一次接线图、PRO-351 操作规程与空压机应急操作表。支持一次图点击柜体就地弹出操作及三维配电间直点柜面部件联动演练。
           </p>
         </div>
 
         <div class="workbench-controls">
+          <div class="segmented-control" role="radiogroup" aria-label="仿真视图切换">
+            <input type="radio" name="view-mode" id="view-mode-2d" value="2d" checked>
+            <label for="view-mode-2d">一次系统图视图 (2D)</label>
+            <input type="radio" name="view-mode" id="view-mode-3d" value="3d">
+            <label for="view-mode-3d">配电间第一视角漫游 (3D)</label>
+          </div>
+
           <div class="segmented-control" role="radiogroup" aria-label="操作模式选择">
             <input type="radio" name="sim-mode" id="mode-guided" value="guided" checked>
             <label for="mode-guided">标准操作票引导</label>
@@ -66,15 +70,43 @@
       </div>
 
       <div class="simulator-grid">
-        <!-- 左侧：全站 10kV / VSI / 0.4kV / 空压机与 TCN 制氮机交互一次图 -->
+        <!-- 上方全宽主舞台：2D 一次系统图 / 3D 配电间沉浸漫游 + 全站工艺状态条 -->
         <div class="diagram-stage">
-          <div class="diagram-toolbar">
-            <div class="diagram-legend" aria-label="国标变电状态图例">
-              <span class="legend-item"><span class="legend-swatch swatch-live"></span>红色: 合闸 / 母线带电</span>
-              <span class="legend-item"><span class="legend-swatch swatch-open"></span>绿色: 分闸断开</span>
-              <span class="legend-item"><span class="legend-swatch swatch-vsi"></span>蓝色: 变频软起回路带电</span>
-              <span class="legend-item"><span class="legend-swatch swatch-warn"></span>琥珀色: 试验位 / 接地 / 2选1闭锁</span>
-              <span class="legend-item"><span class="legend-swatch swatch-dead"></span>灰色: 未带电线路</span>
+          <div class="diagram-toolbar" id="toolbar-2d">
+            <div class="diagram-legend" aria-label="一次系统图带电与标准电气图标图例">
+              <span class="legend-item"><span class="legend-swatch swatch-live"></span>红色: 带电</span>
+              <span class="legend-item"><span class="legend-swatch swatch-dead"></span>灰色: 不带电</span>
+              <span class="legend-sep" aria-hidden="true"></span>
+              <span class="legend-item">
+                <svg class="legend-icon-svg" viewBox="0 0 18 18" aria-hidden="true">
+                  <path d="M5 7L9 3L13 7M5 11L9 15L13 11" fill="none" stroke="#334155" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                小车(工作/试验)
+              </span>
+              <span class="legend-item">
+                <svg class="legend-icon-svg" viewBox="0 0 18 18" aria-hidden="true">
+                  <line x1="9" y1="2" x2="9" y2="6" stroke="#334155" stroke-width="1.6" stroke-linecap="round"/>
+                  <line x1="9" y1="12" x2="14" y2="6" stroke="#334155" stroke-width="1.6" stroke-linecap="round"/>
+                  <line x1="9" y1="12" x2="9" y2="16" stroke="#334155" stroke-width="1.6" stroke-linecap="round"/>
+                </svg>
+                开关(合/分)
+              </span>
+              <span class="legend-item">
+                <svg class="legend-icon-svg" viewBox="0 0 18 18" aria-hidden="true">
+                  <line x1="9" y1="3" x2="9" y2="10" stroke="#334155" stroke-width="1.6" stroke-linecap="round"/>
+                  <line x1="4" y1="10" x2="14" y2="10" stroke="#334155" stroke-width="1.6" stroke-linecap="round"/>
+                  <line x1="6" y1="13" x2="12" y2="13" stroke="#334155" stroke-width="1.4" stroke-linecap="round"/>
+                  <line x1="8" y1="16" x2="10" y2="16" stroke="#334155" stroke-width="1.4" stroke-linecap="round"/>
+                </svg>
+                接地刀
+              </span>
+              <span class="legend-item">
+                <svg class="legend-icon-svg" viewBox="0 0 18 18" aria-hidden="true">
+                  <circle cx="6.5" cy="9" r="3" fill="none" stroke="#334155" stroke-width="1.5"/>
+                  <path d="M9.5 9H16M13.5 9V11.5M15.5 9V11.5" fill="none" stroke="#334155" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                2选1钥匙/锁
+              </span>
             </div>
             <div class="zoom-controls">
               <button type="button" class="icon-btn" id="zoom-out-btn" title="缩小视图">缩小</button>
@@ -83,14 +115,75 @@
             </div>
           </div>
 
-          <div class="diagram-scroll-viewport" id="diagram-viewport">
-            <svg
-              id="sld-canvas"
-              class="sld-svg"
-              viewBox="0 0 1520 792"
-              role="img"
-              aria-label="液空东莞 S19 10kV与0.4kV高低压配电一次系统交互接线图"
-            ></svg>
+          <div class="diagram-toolbar room-toolbar" id="toolbar-3d" hidden>
+            <div class="room-toolbar-actions">
+              <button type="button" class="icon-btn is-primary-tool" id="room-pointer-lock-btn" aria-pressed="false" title="锁定鼠标进入第一视角自由环视 (按 M 切换，Esc 退出)">自由视角 (锁定)</button>
+              <button type="button" class="icon-btn" id="room-fullscreen-btn" aria-pressed="false" title="全屏沉浸浏览配电间">全屏</button>
+              <button type="button" class="icon-btn" id="room-reset-view-btn" title="回到配电间入口观察位">重置位置</button>
+            </div>
+            <div class="room-toolbar-hint">
+              WASD / ↑↓ 行走 · Q/E 或 ←→ 转向 · 拖动或锁定鼠标环视 · 滚轮进退 · 点击柜面开关/摇孔/地刀直接操作
+            </div>
+          </div>
+
+          <div class="diagram-viewport-wrap" id="diagram-viewport-wrap">
+            <div class="diagram-scroll-viewport" id="diagram-viewport">
+              <svg
+                id="sld-canvas"
+                class="sld-svg"
+                viewBox="0 0 1520 792"
+                role="img"
+                aria-label="液空东莞 S19 10kV与0.4kV高低压配电一次系统交互接线图"
+              ></svg>
+            </div>
+
+            <div id="sld-popover" class="sld-popover" hidden role="dialog" aria-modal="false" aria-label="开关柜就地操作">
+              <div class="sld-popover-head">
+                <div class="sld-popover-title-group">
+                  <div class="sld-popover-title" id="sld-popover-title"></div>
+                  <div class="sld-popover-sub" id="sld-popover-sub"></div>
+                </div>
+                <button type="button" class="sld-popover-close" id="sld-popover-close" aria-label="关闭操作弹窗">×</button>
+              </div>
+              <div class="sld-popover-feedback" id="sld-popover-feedback" hidden></div>
+              <div class="sld-popover-rows" id="sld-popover-rows"></div>
+            </div>
+          </div>
+
+          <div class="room-3d-stage" id="room-3d-stage" hidden aria-label="配电间第一视角三维仿真画布">
+            <div class="room-3d-canvas-host" id="room-3d-canvas-host" tabindex="-1"></div>
+
+            <div class="room-3d-fallback" id="room-3d-fallback" hidden>
+              <h3>当前浏览器环境无法初始化 WebGL 三维视图</h3>
+              <p id="room-3d-fallback-msg">请检查浏览器硬件加速设置，或切换回一次系统图视图继续进行完整的五防与倒闸操作演练。</p>
+              <button type="button" class="primary-btn room-fallback-btn" id="room-fallback-2d-btn">返回一次系统图视图 (2D)</button>
+            </div>
+
+            <div class="room-hud-layer" id="room-hud-layer">
+              <div class="room-crosshair" id="room-crosshair" aria-hidden="true">
+                <span class="crosshair-dot"></span>
+              </div>
+
+              <div class="room-aim-prompt" id="room-aim-prompt" hidden></div>
+
+              <div class="room-top-right-overlay">
+                <button type="button" class="room-exit-fs-btn" id="room-exit-fs-btn" hidden aria-label="退出全屏" title="退出全屏沉浸视图">× 退出全屏</button>
+                <div class="room-hand-slot" id="room-hand-slot" hidden>
+                  <span class="room-hand-title" id="room-hand-title">手持: 2选1措施锁钥匙</span>
+                </div>
+              </div>
+
+              <div class="room-toast" id="room-toast" hidden role="status" aria-live="assertive"></div>
+
+              <div class="room-touch-controls" id="room-touch-controls" aria-label="移动端触控漫游操控盘">
+                <button type="button" class="touch-dpad-btn" data-move="turnLeft" aria-label="向左转向">左转</button>
+                <button type="button" class="touch-dpad-btn is-main" data-move="forward" aria-label="向前行走">前进</button>
+                <button type="button" class="touch-dpad-btn" data-move="turnRight" aria-label="向右转向">右转</button>
+                <button type="button" class="touch-dpad-btn" data-move="left" aria-label="向左平移">左移</button>
+                <button type="button" class="touch-dpad-btn is-main" data-move="backward" aria-label="向后退步">后退</button>
+                <button type="button" class="touch-dpad-btn" data-move="right" aria-label="向右平移">右移</button>
+              </div>
+            </div>
           </div>
 
           <div class="plant-status-strip" aria-live="polite">
@@ -117,7 +210,7 @@
           </div>
         </div>
 
-        <!-- 右侧：操作票引导 / 就地柜门控制面板 / 实时五防日志 -->
+        <!-- 主视角下方：操作票引导 / 选中柜就地控制 / 实时五防日志三栏横排工作区 -->
         <aside class="control-sidebar" aria-label="倒闸控制与操作票面板">
           <!-- 1. 操作票演练区（引导模式显示） -->
           <div class="sidebar-section" id="guided-panel">
@@ -136,7 +229,7 @@
             <h2 id="cab-title">G04 · 1#变频器 I段进线柜</h2>
             <div class="cabinet-meta-line" id="cab-meta">图纸编号: AH04 | 开关型号: HVX 12-31-06</div>
             <div id="feedback-box" class="feedback-banner">
-              点击一次图中任意电源、开关柜或切换柜，可在此查看设备职责并模拟分合闸、摇手车、挂接地刀或倒换 2选1 钥匙。
+              点击一次图中任意开关柜可弹出就地操作窗，或在 3D 配电间内直接点击柜门上的开关、摇车孔、接地刀与 2选1 锁芯。
             </div>
             <div class="cabinet-state-rows" id="cab-controls"></div>
             <p class="scenario-desc" id="cab-desc" style="margin-bottom: 0;"></p>
@@ -151,113 +244,19 @@
       </div>
     </section>
 
-    <!-- 第二部分：专门解答用户核心困惑「变频器为什么是一带二？两台空压机怎么同时运行？」 -->
-    <section id="vsi-guide" class="content-section" aria-labelledby="vsi-heading">
-      <div class="section-header">
-        <h2 id="vsi-heading">理解厂内「变频器一带二」与空压机两用一备的配合关系</h2>
-        <p>
-          三台 3900kW 原料空压机（C01.1、C01.2、C01.3）按「两用一备」分别挂在三段独立 10kV 母线上：正常生产由两台空压机同时运行满足 TCN 制氮机满负荷气量，第三台热备；即便任一段 10kV 母线停电检修，其余两段上的两台空压机仍能维持满产供气。当采用 C01.1 与 C01.2 两用、C01.3 备用的组合时，一台 1#变频器通过「软起动 + 50Hz 同期切工频」即可跨段服务 C01.1 与 C01.2 两台主机。
-        </p>
-      </div>
-
-      <div class="vsi-explainer-layout">
-        <div>
-          <div class="vsi-stage-tabs" role="tablist" aria-label="变频一带二四步过程切换">
-            <button type="button" class="vsi-tab is-active" data-vsi-step="0" role="tab" aria-selected="true">1. 变频软起 C01.1</button>
-            <button type="button" class="vsi-tab" data-vsi-step="1" role="tab" aria-selected="false">2. 50Hz 同期切工频</button>
-            <button type="button" class="vsi-tab" data-vsi-step="2" role="tab" aria-selected="false">3. 倒换 2选1 钥匙起 C01.2</button>
-            <button type="button" class="vsi-tab" data-vsi-step="3" role="tab" aria-selected="false">4. 双机工频同运 + 变频热备</button>
-          </div>
-          <svg id="vsi-mini-diagram" class="vsi-mini-svg" viewBox="0 0 680 310" role="img" aria-label="1#变频器一拖二切换原理示意图"></svg>
-        </div>
-
-        <div class="vsi-prose">
-          <h3 id="vsi-step-title">阶段 1：由 I段 G04 供电，软起动 1#空压机 C01.1</h3>
-          <p id="vsi-step-body"></p>
-          <ul id="vsi-step-bullets"></ul>
-          <div class="doc-note-box">
-            <strong>资料核对提示：</strong>
-            现场《中压电动机非电气故障停机应急操作 checklist》第 15 行与第 26 行在解锁目标柜手车后写为「摇至实验位」，对照该表第 9、20 行「检查手车在工作位」及送电物理回路，实际应为<strong>摇至工作位</strong>后再合闸（上方仿真票已按工作位执行并在步骤内附注提示）。此外，图纸第 5 页 2# VSI 切换柜（BH04 至 BH06）同样具备一拖二双出线结构，目前由 G19 + BH05 负责 3#空压机 C01.3，BH06 为同规格备用支路。
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 第三部分：全厂四级送电脉络、五防红线与 G号/AH号全量设备台账 -->
-    <section id="power-rules" class="content-section" aria-labelledby="rules-heading">
-      <div class="section-header">
-        <h2 id="rules-heading">全厂四级送电流程、防合环红线与柜号对照表</h2>
-        <p>
-          设计图纸使用施耐德组件编号（AH01 至 AH22），而现场操作规程与应急表使用柜体排列号（G01 至 G22），两者序号一一对应。掌握下方送电顺序与闭锁红线即可读懂全部倒闸票。
-        </p>
-      </div>
-
-      <div class="rules-split">
-        <div class="rule-column">
-          <h3>由上至下四级标准送电顺序（停电顺序严格相反）</h3>
-          <ol class="rule-list">
-            <li><strong>送电前准备与退备自投：</strong>确认现场接地线拆除、所有接地刀在分位、断路器小车在试验位且分闸；先将 G10 柜门上 <code>BZTLINK</code> 压板退出运行，防止送电过程误触发备自投。</li>
-            <li><strong>投 PT 柜与母联隔离柜：</strong>先摇进本段 PT 柜小车（G02 / G09 / G21）建立母线电压监测，摇进母联隔离小车（G07 / G15）并锁定。</li>
-            <li><strong>送 10kV 进线与主变、0.4kV 总开关：</strong>核对进线带电显示器亮后，先摇进 10kV 进线小车（G01 / G08 / G22）再合闸；随后依次送主变柜（G06 / G14）与 0.4kV 低压总开关（A01 / B01），恢复 TCN 制氮机低压辅机供电。</li>
-            <li><strong>建立母联热备与起动高压空压机：</strong>三段 10kV 母线正常后，将母联柜（G10 / G16）手车摇至工作位（保持开关分闸热备）并投用 <code>BZTLINK</code> 压板；最后通过 1#、2# 变频器逐台软起空压机。</li>
-          </ol>
-        </div>
-
-        <div class="rule-column">
-          <h3>严禁触碰的四条电气闭锁红线</h3>
-          <ul class="rule-list">
-            <li><strong>严禁 10kV 与 0.4kV 合环运行（SOP 6.2.1）：</strong>三路 10kV 市电独立同供期间，严禁直接合上母联 G10 或 G16；倒闸或备自投必须遵循「串联快切：先分断并摇出本段进线，再合母联」。0.4kV 低压母联同样执行冷备互锁。</li>
-            <li><strong>单路 10kV 进线最多带两段母线（SOP 6.2.1 / 6.2.7）：</strong>受进线额定电流（1250A）及上级继电保护定值限制，G10 与 G16 母联开关不能同时合闸由一路进线带全厂三段母线。</li>
-            <li><strong>1#变频器跨段进线 2选1 硬联锁：</strong>G04（接 I段）与 G12（接 II段）严禁同时处于工作位，倒换电源必须先分闸、摇至试验位、施锁取匙，再解锁另一柜。</li>
-            <li><strong>高压柜五防铁律（SOP 6.2.2）：</strong>送电「先分接地刀 → 再摇进工作位 → 后合断路器」；停电「先分断路器 → 再摇出至试验位 → 后合接地刀/挂接地线」。</li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="table-toolbar">
-        <h3 style="margin-bottom: 0;">现场柜号 (G01至G22) 与一次图纸 (AH01至AH22 / BH01至BH06) 对照检索表</h3>
-        <div class="preset-select-wrap">
-          <label for="table-filter">按母线段筛选:</label>
-          <select id="table-filter" class="control-select" style="min-width: 160px;">
-            <option value="ALL">全部一次设备柜 (31面)</option>
-            <option value="10kV I段">10kV I段 (G01 - G07)</option>
-            <option value="10kV II段">10kV II段 (G08 - G15)</option>
-            <option value="10kV III段">10kV III段 (G16 - G22)</option>
-            <option value="1# VSI切换柜">1# VSI切换柜 (BH01 - BH03)</option>
-            <option value="2# VSI切换柜">2# VSI切换柜 (BH04 - BH06)</option>
-            <option value="0.4kV 低压系统">0.4kV 低压总柜与母联</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="table-wrap">
-        <table class="spec-table">
-          <thead>
-            <tr>
-              <th>现场柜号</th>
-              <th>图纸编号</th>
-              <th>所属母线段</th>
-              <th>设备名称与供电对象</th>
-              <th>主开关 / 接地刀型号</th>
-              <th>综保仪表 / 电缆规格</th>
-              <th>实时仿真状态</th>
-            </tr>
-          </thead>
-          <tbody id="spec-table-body"></tbody>
-        </table>
-      </div>
-    </section>
-
     <footer class="site-footer">
-      <span>依据资料：PIX-09504-SLD 10kV一次单线图（共5页）、ALDGG-SOP-ASU/PRO-351 高低压电气作业标准操作程序、中压电动机非电气故障停机应急操作表。</span>
+      <span>依据资料：PIX-09504-SLD 10kV一次单线图、ALDGG-SOP-ASU/PRO-351 高低压电气作业标准操作程序、中压电动机非电气故障停机应急操作表。</span>
       <span>仅供配电结构理解与倒闸流程模拟演练，现场实际作业须严格执行安全作业许可与锁定挂牌 (LOTO) 规程。</span>
     </footer>
   </main>
 
-  <script defer src="js/topology-data.js"></script>
-  <script defer src="js/power-engine.js"></script>
-  <script defer src="js/scenarios.js"></script>
-  <script defer src="js/diagram-renderer.js"></script>
-  <script defer src="js/app.js"></script>
+  <script defer src="js/topology-data.js?v=20261230r4"></script>
+  <script defer src="js/power-engine.js?v=20261230r4"></script>
+  <script defer src="js/scenarios.js?v=20261230r4"></script>
+  <script defer src="js/diagram-renderer.js?v=20261230r4"></script>
+  <script defer src="js/room-logic.js?v=20261230r5"></script>
+  <script defer src="js/app.js?v=20261230r5"></script>
+  <script defer src="js/vendor/three.min.js?v=20261230r4"></script>
+  <script defer src="js/room-3d.js?v=20261230r6"></script>
 </body>
 </html>

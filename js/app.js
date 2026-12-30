@@ -6,8 +6,13 @@
   const Scenarios = window.ALScenarios.SCENARIOS;
   const Renderer = window.ALDiagramRenderer;
 
+  function getRoomLogic() {
+    return window.ALRoomLogic || null;
+  }
+
   const app = {
     mode: "guided", // "guided" | "sandbox"
+    viewMode: "2d", // "2d" | "3d"
     scenarioIdx: 0,
     stepCursor: 0,
     confirmedChecks: {},
@@ -15,8 +20,55 @@
     zoom: 1.0,
     state: null,
     timers: [],
-    logs: []
+    logs: [],
+    initialized: false,
+    feedbackSeq: 0,
+    lastFeedback: {
+      text: "",
+      level: "info",
+      seq: 0
+    },
+    popover: {
+      open: false,
+      cabId: null,
+      feedback: null
+    }
   };
+
+  const syncListeners = [];
+  const feedbackListeners = [];
+
+  /**
+   * 在 3D 第一视角模式下，侧栏下拉框/按钮操作后立即归还键盘焦点至 3D 画布，防止 select/radio/button 截留 WASD 与方向键
+   */
+  function returnFocusTo3dCanvasIfActive(sourceEl) {
+    if (app.viewMode !== "3d") return;
+    if (sourceEl && typeof sourceEl.blur === "function") {
+      try {
+        sourceEl.blur();
+      } catch (e) {
+        // ignore
+      }
+    } else if (
+      document.activeElement &&
+      document.activeElement.id !== "room-3d-canvas-host" &&
+      typeof document.activeElement.blur === "function"
+    ) {
+      try {
+        document.activeElement.blur();
+      } catch (e) {
+        // ignore
+      }
+    }
+    const host = document.getElementById("room-3d-canvas-host");
+    if (host && typeof host.focus === "function") {
+      try {
+        host.focus({ preventScroll: true });
+      } catch (e) {
+        host.focus();
+      }
+    }
+  }
 
   function clearAllTimers() {
     app.timers.forEach(function (id) {
@@ -45,7 +97,38 @@
     }
   }
 
+  function emitFeedbackEvent(ok, text, level, action) {
+    const payload = {
+      ok: Boolean(ok),
+      text: text,
+      level: level || (ok ? "success" : "error"),
+      action: action || null,
+      timestamp: Date.now()
+    };
+    feedbackListeners.slice().forEach(function (fn) {
+      try {
+        fn(payload);
+      } catch (err) {
+        console.error("[ALAppBridge] onFeedback listener error:", err);
+      }
+    });
+  }
+
   function setFeedback(text, level) {
+    app.feedbackSeq += 1;
+    app.lastFeedback = {
+      text: text,
+      level: level || "info",
+      seq: app.feedbackSeq
+    };
+
+    if (app.popover.open) {
+      app.popover.feedback = {
+        text: text,
+        level: level || "info"
+      };
+    }
+
     const box = document.getElementById("feedback-box");
     if (!box) return;
     box.textContent = text;
@@ -90,24 +173,98 @@
   }
 
   /**
+   * 构造跨视图共享的完整实时状态快照
+   */
+  function buildSnapshot(precomputedDerived) {
+    if (!app.state) return null;
+    const rl = getRoomLogic();
+    const derived = precomputedDerived || Engine.evaluateDerived(app.state);
+    const sc = getActiveScenario();
+    const curIdx = getCurrentStepIndex(derived);
+    const hasActiveStep =
+      app.mode === "guided" && curIdx >= 0 && curIdx < sc.steps.length;
+    const rawTarget = hasActiveStep ? sc.steps[curIdx].cabId : null;
+    const physTarget = rawTarget && rl ? rl.resolvePhysicalCabId(rawTarget) : rawTarget;
+
+    return {
+      mode: app.mode,
+      viewMode: app.viewMode,
+      scenarioIdx: app.scenarioIdx,
+      scenario: {
+        id: sc.id,
+        group: sc.group,
+        title: sc.title,
+        desc: sc.desc,
+        totalSteps: sc.steps.length
+      },
+      stepCursor: curIdx,
+      targetCabId: physTarget,
+      rawTargetCabId: rawTarget,
+      activeStep: hasActiveStep
+        ? {
+            index: curIdx,
+            total: sc.steps.length,
+            kind: sc.steps[curIdx].kind,
+            cabId: sc.steps[curIdx].cabId,
+            text: sc.steps[curIdx].text
+          }
+        : null,
+      selectedCabId: app.selectedCabId,
+      state: app.state,
+      derived: derived,
+      roomState: rl ? rl.getRoomState() : { doors: {}, ppeChecked: true, lastTakenFrom: "G04" },
+      inventory: rl
+        ? rl.getPlayerInventory(app.state)
+        : { holdingKey: app.state.vsi1KeyHolder === "FREE", item: null, ppeChecked: true },
+      lastFeedback: Object.assign({}, app.lastFeedback),
+      logs: app.logs.slice()
+    };
+  }
+
+  function notifySync(reason, precomputedDerived) {
+    if (!app.state) return;
+    const snap = buildSnapshot(precomputedDerived);
+    syncListeners.slice().forEach(function (fn) {
+      try {
+        fn(snap, reason || "render");
+      } catch (err) {
+        console.error("[ALAppBridge] onSync listener error:", err);
+      }
+    });
+  }
+
+  /**
    * 加载指定操作票并初始化对应工况
    */
   function loadScenario(idx) {
     clearAllTimers();
-    app.scenarioIdx = idx;
+    if (typeof idx === "number" && idx >= 0 && idx < Scenarios.length) {
+      app.scenarioIdx = idx;
+    }
+    const scSelect = document.getElementById("scenario-select");
+    if (scSelect && scSelect.value !== String(app.scenarioIdx)) {
+      scSelect.value = String(app.scenarioIdx);
+    }
+
     app.stepCursor = 0;
     app.confirmedChecks = {};
+    app.popover.open = false;
+    app.popover.cabId = null;
+    app.popover.feedback = null;
     const sc = getActiveScenario();
     const keepTransferMode = app.state ? app.state.vsiTransferMode : "transfer";
     app.state = sc.initState(Engine);
     app.state.vsiTransferMode = keepTransferMode;
 
+    const rl = getRoomLogic();
+    if (rl) rl.resetRoomState(app.state);
+
     if (sc.steps.length > 0 && sc.steps[0].cabId) {
       app.selectedCabId = sc.steps[0].cabId;
     }
     addLog("已载入操作票: " + sc.title, false);
-    setFeedback("已按本票初始工况就绪。可点击右侧「执行当前步骤」，或直接在一次图上点击高亮柜体操作。", "info");
-    renderAll();
+    setFeedback("已按本票初始工况就绪。可点击右侧「执行当前步骤」，或在一次图与 3D 配电间中点击高亮目标柜操作。", "info");
+    renderAll("scenario");
   }
 
   /**
@@ -115,12 +272,24 @@
    */
   function loadSandboxPreset(presetKey) {
     clearAllTimers();
+    app.popover.open = false;
+    app.popover.cabId = null;
+    app.popover.feedback = null;
     const keepTransferMode = app.state ? app.state.vsiTransferMode : "transfer";
     app.state = Engine.createPresetState(presetKey);
     app.state.vsiTransferMode = keepTransferMode;
+
+    const presetSelect = document.getElementById("preset-select");
+    if (presetSelect && presetKey && presetSelect.value !== presetKey) {
+      presetSelect.value = presetKey;
+    }
+
+    const rl = getRoomLogic();
+    if (rl) rl.resetRoomState(app.state);
+
     addLog("沙盒已切换至预设工况: " + presetKey, false);
     setFeedback("自由倒闸沙盒已就绪。所有高压五防、防合环、单路带两段母线及 2选1 措施锁实时生效。", "info");
-    renderAll();
+    renderAll("preset");
   }
 
   /**
@@ -154,6 +323,16 @@
             app.state.cabinets[task.outCab].breaker = "open";
             app.state.cabinets[task.inCab].breaker = "open";
             app.state.vsiRamp[task.unit] = null;
+
+            if (app.mode === "guided") {
+              const derivedAfter = Engine.evaluateDerived(app.state);
+              const nextStepIdx = getCurrentStepIndex(derivedAfter);
+              const sc = getActiveScenario();
+              if (nextStepIdx >= 0 && nextStepIdx < sc.steps.length && sc.steps[nextStepIdx].cabId) {
+                app.selectedCabId = sc.steps[nextStepIdx].cabId;
+              }
+            }
+
             const msg =
               "50Hz 同期并网完成: " +
               motorLabel +
@@ -166,7 +345,8 @@
               " 自动分闸退回热备。";
             addLog(msg, false);
             setFeedback(msg, "success");
-            renderAll();
+            emitFeedbackEvent(true, msg, "success", { type: "vsiTransferDone", cabId: task.dolCab });
+            renderAll("vsi_ramp");
           }, 360);
           app.timers.push(finishTimer);
         } else {
@@ -180,9 +360,10 @@
             " 持续带载运行。";
           addLog(msg, false);
           setFeedback(msg, "success");
+          emitFeedbackEvent(true, msg, "success", { type: "vsiContinuousDone", cabId: task.inCab });
         }
       }
-      renderAll();
+      renderAll("vsi_ramp");
     }, 340);
 
     app.timers.push(timerId);
@@ -195,8 +376,10 @@
     const t1 = setTimeout(function () {
       app.state.cabinets[plan.tripCab].breaker = "open";
       addLog("备自投动作 (1/2): 自动跳开失压进线柜 " + plan.tripCab + "。", false);
-      setFeedback("备自投串联快切中: 已分断失压进线 " + plan.tripCab + "，准备合上母联 " + plan.closeTie + "...", "warn");
-      renderAll();
+      const midMsg = "备自投串联快切中: 已分断失压进线 " + plan.tripCab + "，准备合上母联 " + plan.closeTie + "...";
+      setFeedback(midMsg, "warn");
+      emitFeedbackEvent(true, midMsg, "warn", { type: "bztTrip", cabId: plan.tripCab });
+      renderAll("bzt");
 
       const t2 = setTimeout(function () {
         const res = Engine.executeAction(app.state, {
@@ -205,17 +388,27 @@
           target: "closed"
         });
         if (res.ok) {
+          if (app.mode === "guided") {
+            const derivedAfter = Engine.evaluateDerived(app.state);
+            const nextStepIdx = getCurrentStepIndex(derivedAfter);
+            const sc = getActiveScenario();
+            if (nextStepIdx >= 0 && nextStepIdx < sc.steps.length && sc.steps[nextStepIdx].cabId) {
+              app.selectedCabId = sc.steps[nextStepIdx].cabId;
+            }
+          }
           const doneMsg =
             "备自投动作完成 (2/2): 母联 " +
             plan.closeTie +
             " 自动合闸！失压母线段及下游 0.4kV 变压器已由相邻母线恢复供电。";
           addLog(doneMsg, false);
           setFeedback(doneMsg, "success");
+          emitFeedbackEvent(true, doneMsg, "success", { type: "bztClose", cabId: plan.closeTie });
         } else {
           addLog("备自投闭锁终止: " + res.msg, true);
           setFeedback(res.msg, "error");
+          emitFeedbackEvent(false, res.msg, "error", { type: "bztBlocked", cabId: plan.closeTie });
         }
-        renderAll();
+        renderAll("bzt");
       }, 520);
       app.timers.push(t2);
     }, 480);
@@ -223,19 +416,74 @@
   }
 
   /**
-   * 统一分发执行操作指令
+   * 统一分发执行操作指令（覆盖 2D 一次图、右侧面板与 3D 第一视角所有电气及柜门操作）
    */
-  function dispatchUserAction(action) {
+  function dispatchActionWithResult(action) {
+    if (!action || !app.state) {
+      return { ok: false, msg: "无效操作指令。", level: "error", snapshot: buildSnapshot() };
+    }
+
+    const rl = getRoomLogic();
+
+    // 跨柜取匙导航跳转辅助动作
+    if (action.type === "navigateCab" && action.cabId) {
+      app.selectedCabId = action.cabId;
+      if (app.popover.open) {
+        app.popover.cabId = action.cabId;
+      }
+      const navMsg =
+        "已定位至 " +
+        action.cabId +
+        " 柜：请先确认开关在分位、手车摇至试验位后施锁取出 2选1 钥匙。";
+      setFeedback(navMsg, "warn");
+      emitFeedbackEvent(true, navMsg, "warn", action);
+      renderAll("select");
+      return { ok: true, msg: navMsg, level: "warn", snapshot: buildSnapshot() };
+    }
+
+    // 物理空间操作（前柜门开闭五防校验、PPE 个人防护核验）
+    if (action.type === "door" || action.type === "toggleDoor" || action.type === "ppe") {
+      if (!rl) {
+        return { ok: false, msg: "3D 空间逻辑模块未加载。", level: "error", snapshot: buildSnapshot() };
+      }
+      const derivedNow = Engine.evaluateDerived(app.state);
+      const physRes = rl.executePhysicalAction(app.state, derivedNow, action);
+      if (!physRes.ok) {
+        addLog("[闭锁拦截] " + physRes.msg, true);
+        setFeedback(physRes.msg, "error");
+        emitFeedbackEvent(false, physRes.msg, "error", action);
+        renderAll("door");
+        return { ok: false, msg: physRes.msg, level: "error", snapshot: buildSnapshot() };
+      }
+      addLog(physRes.msg, false);
+      setFeedback(physRes.msg, physRes.level || "success");
+      emitFeedbackEvent(true, physRes.msg, physRes.level || "success", action);
+      renderAll(action.type === "ppe" ? "ppe" : "door");
+      return {
+        ok: true,
+        msg: physRes.msg,
+        level: physRes.level || "success",
+        snapshot: buildSnapshot()
+      };
+    }
+
+    // 核心一次电气与五防联锁动作
     const res = Engine.executeAction(app.state, action);
     if (!res.ok) {
       addLog("[闭锁拦截] " + res.msg, true);
       setFeedback(res.msg, "error");
-      renderAll();
-      return false;
+      emitFeedbackEvent(false, res.msg, "error", action);
+      renderAll("action");
+      return { ok: false, msg: res.msg, level: "error", snapshot: buildSnapshot() };
+    }
+
+    if (rl) {
+      rl.syncAfterElectricalAction(action, app.state, res);
     }
 
     addLog(res.msg, false);
     setFeedback(res.msg, "success");
+    emitFeedbackEvent(true, res.msg, "success", action);
 
     if (res.vsiStartTask) {
       startVsiRampSequence(res.vsiStartTask);
@@ -248,8 +496,8 @@
       }
     }
 
-    // 若处于引导模式，自动选中下一步的目标柜体
-    if (app.mode === "guided") {
+    // 若处于引导模式，自动选中下一步的目标柜体（若当前正在一次图浮窗内连续操作某柜，则保持当前选中柜不变以免打断操作）
+    if (app.mode === "guided" && !app.popover.open) {
       const derivedAfter = Engine.evaluateDerived(app.state);
       const nextStepIdx = getCurrentStepIndex(derivedAfter);
       const sc = getActiveScenario();
@@ -258,12 +506,59 @@
       }
     }
 
-    renderAll();
-    return true;
+    renderAll("action");
+    return { ok: true, msg: res.msg, level: "success", snapshot: buildSnapshot() };
+  }
+
+  function dispatchUserAction(action) {
+    return dispatchActionWithResult(action).ok;
   }
 
   /**
-   * 渲染顶部状态摘要条
+   * 执行或核对确认当前引导操作票步骤（2D 侧栏与 3D 导航条共用）
+   */
+  function executeActiveGuidedStep() {
+    const derived = Engine.evaluateDerived(app.state);
+    const curIdx = getCurrentStepIndex(derived);
+    const sc = getActiveScenario();
+    if (curIdx < 0 || curIdx >= sc.steps.length) {
+      return {
+        ok: false,
+        msg: "本张操作票已全部演练完成。",
+        level: "info",
+        snapshot: buildSnapshot(derived)
+      };
+    }
+
+    const step = sc.steps[curIdx];
+    if (step.kind === "check") {
+      if (!step.check(app.state, derived)) {
+        const failMsg = "核对未通过：当前设备状态与步骤要求不一致，请先检查对应开关柜状态。";
+        setFeedback(failMsg, "error");
+        emitFeedbackEvent(false, failMsg, "error", { type: "guidedCheck", cabId: step.cabId });
+        return { ok: false, msg: failMsg, level: "error", snapshot: buildSnapshot(derived) };
+      }
+      app.confirmedChecks[curIdx] = true;
+      const okMsg = "核对确认完成: " + step.text;
+      addLog("已核对确认: " + step.text, false);
+      setFeedback(okMsg, "success");
+      emitFeedbackEvent(true, okMsg, "success", { type: "guidedCheck", cabId: step.cabId });
+
+      const nextIdx = getCurrentStepIndex(Engine.evaluateDerived(app.state));
+      if (nextIdx < sc.steps.length && sc.steps[nextIdx].cabId) {
+        app.selectedCabId = sc.steps[nextIdx].cabId;
+      }
+      renderAll("guided_check");
+      return { ok: true, msg: okMsg, level: "success", snapshot: buildSnapshot() };
+    } else if (step.action) {
+      return dispatchActionWithResult(step.action);
+    }
+
+    return { ok: false, msg: "当前步骤无可执行指令。", level: "warn", snapshot: buildSnapshot(derived) };
+  }
+
+  /**
+   * 渲染底部状态摘要条
    */
   function renderStatusStrip(derived) {
     const el10kV = document.getElementById("stat-10kv-mode");
@@ -271,6 +566,7 @@
     const elVsi1 = document.getElementById("stat-vsi1");
     const elComp = document.getElementById("stat-compressors");
     const elTcn = document.getElementById("stat-tcn");
+    if (!el10kV || !elBzt || !elVsi1 || !elComp || !elTcn) return;
 
     el10kV.textContent = derived.mode10kV;
     el10kV.className = "status-value " + (derived.bus1.live && derived.bus2.live && derived.bus3.live ? "is-live" : "is-warn");
@@ -313,24 +609,27 @@
   }
 
   /**
-   * 渲染右侧引导操作票面板
+   * 渲染引导操作票面板
    */
   function renderGuidedPanel(derived) {
     const panel = document.getElementById("guided-panel");
     const sandboxWrap = document.getElementById("sandbox-preset-wrap");
+    if (!panel) return;
 
     if (app.mode !== "guided") {
       panel.hidden = true;
-      sandboxWrap.hidden = false;
+      if (sandboxWrap) sandboxWrap.hidden = false;
       return;
     }
     panel.hidden = false;
-    sandboxWrap.hidden = true;
+    if (sandboxWrap) sandboxWrap.hidden = true;
 
     const sc = getActiveScenario();
-    document.getElementById("scenario-desc").textContent = sc.desc;
+    const descEl = document.getElementById("scenario-desc");
+    if (descEl) descEl.textContent = sc.desc;
 
     const listEl = document.getElementById("step-checklist");
+    if (!listEl) return;
     listEl.innerHTML = "";
     const curIdx = getCurrentStepIndex(derived);
 
@@ -351,14 +650,15 @@
       li.appendChild(txtSpan);
       li.addEventListener("click", function () {
         if (st.cabId) {
-          app.selectedCabId = st.cabId;
-          renderAll();
+          selectCabinet(st.cabId, { source: "checklist" });
         }
+        returnFocusTo3dCanvasIfActive(li);
       });
       listEl.appendChild(li);
     });
 
     const execBtn = document.getElementById("exec-step-btn");
+    if (!execBtn) return;
     if (curIdx >= sc.steps.length) {
       execBtn.disabled = true;
       execBtn.textContent = "本张操作票已全部演练完成";
@@ -384,6 +684,7 @@
     const metaEl = document.getElementById("cab-meta");
     const controlsEl = document.getElementById("cab-controls");
     const descEl = document.getElementById("cab-desc");
+    if (!titleEl || !metaEl || !controlsEl || !descEl) return;
 
     titleEl.textContent = meta.code + " · " + meta.name;
     if (meta.kind === "source") {
@@ -414,7 +715,10 @@
       btn.className = "action-toggle-btn";
       btn.textContent = btnText;
       btn.disabled = Boolean(disabled);
-      btn.addEventListener("click", onClick);
+      btn.addEventListener("click", function (e) {
+        onClick(e);
+        returnFocusTo3dCanvasIfActive(btn);
+      });
 
       row.appendChild(left);
       row.appendChild(btn);
@@ -453,7 +757,8 @@
             cabId: id,
             target: isClosed ? "open" : "closed"
           });
-        }
+        },
+        Boolean(meta.decommissioned)
       );
     }
 
@@ -471,7 +776,8 @@
             cabId: id,
             target: isWork ? "test" : "work"
           });
-        }
+        },
+        Boolean(meta.decommissioned)
       );
     }
 
@@ -505,9 +811,7 @@
           "val-warn",
           "需先去 " + holder + " 取匙",
           function () {
-            app.selectedCabId = holder;
-            setFeedback("已跳转至 " + holder + " 柜：请先确认开关分位、手车摇至试验位后施锁取匙。", "warn");
-            renderAll();
+            dispatchUserAction({ type: "navigateCab", cabId: holder });
           }
         );
       }
@@ -527,7 +831,8 @@
             cabId: id,
             target: eClosed ? "open" : "closed"
           });
-        }
+        },
+        Boolean(meta.decommissioned)
       );
     }
 
@@ -565,6 +870,28 @@
         }
       );
     }
+
+    // 7. 前柜门物理状态同步行（与 3D 柜门动画实时双向同步）
+    const rl = getRoomLogic();
+    if (rl && !meta.decommissioned) {
+      const rs = rl.getRoomState();
+      const doorOpen = Boolean(rs.doors[id]);
+      if (meta.hasTwoOfOneLock || app.viewMode === "3d" || doorOpen) {
+        addControlRow(
+          "高压室前柜门",
+          doorOpen ? "已打开" : "已锁紧关闭",
+          doorOpen ? "val-warn" : "",
+          doorOpen ? "关闭前柜门" : "打开前柜门",
+          function () {
+            dispatchUserAction({
+              type: "door",
+              cabId: id,
+              target: !doorOpen
+            });
+          }
+        );
+      }
+    }
   }
 
   /**
@@ -572,6 +899,7 @@
    */
   function renderLogs() {
     const ul = document.getElementById("op-log-list");
+    if (!ul) return;
     ul.innerHTML = "";
     app.logs.forEach(function (entry) {
       const li = document.createElement("li");
@@ -586,99 +914,442 @@
   }
 
   /**
-   * 渲染底部 31 面设备对照检索表及其实时状态
+   * 统一选中目标开关柜并广播同步
    */
-  function renderSpecTable() {
-    const filterVal = document.getElementById("table-filter").value;
-    const tbody = document.getElementById("spec-table-body");
-    tbody.innerHTML = "";
-
-    Topology.ORDERED_TABLE_IDS.forEach(function (id) {
-      const meta = Topology.CABINET_CATALOG[id];
-      if (filterVal !== "ALL" && meta.section !== filterVal) return;
-
-      const cab = app.state.cabinets[id];
-      const tr = document.createElement("tr");
-      tr.style.cursor = "pointer";
-      tr.title = "点击在上方一次系统图中定位 " + meta.code;
-
-      let stateText = cab.truck === "work" ? "工作位" : "试验位";
-      let stateColor = cab.truck === "work" ? "#0f1d2e" : "#b45309";
-      if (meta.hasBreaker) {
-        stateText += cab.breaker === "closed" ? " · 合闸" : " · 分闸";
-        stateColor = cab.breaker === "closed" ? "#c92a2a" : "#1b7a43";
-      }
-      if (cab.earth === "closed" || cab.groundWire) {
-        stateText += " · 已接地";
-        stateColor = "#b45309";
-      }
-      if (meta.hasTwoOfOneLock && app.state.vsi1KeyHolder !== id) {
-        stateText += " · 2选1闭锁";
-      }
-      if (meta.decommissioned) {
-        stateText += " · 已拆退运";
-        stateColor = "#52637a";
-      }
-
-      const cells = [
-        meta.code,
-        meta.drawingCode,
-        meta.section,
-        meta.name,
-        meta.switchModel,
-        (meta.relay || "") + " / " + (meta.cable || "")
-      ];
-
-      cells.forEach(function (val, idx) {
-        const td = document.createElement("td");
-        if (idx === 0) td.style.fontWeight = "700";
-        td.textContent = val;
-        tr.appendChild(td);
-      });
-
-      const statusTd = document.createElement("td");
-      statusTd.textContent = stateText;
-      statusTd.style.fontWeight = "700";
-      statusTd.style.color = stateColor;
-      tr.appendChild(statusTd);
-
-      tr.addEventListener("click", function () {
-        app.selectedCabId = id;
-        renderAll();
-        document.getElementById("simulator").scrollIntoView({ behavior: "smooth" });
-      });
-
-      tbody.appendChild(tr);
-    });
+  function selectCabinet(cabId, opts) {
+    if (!cabId || !Topology.CABINET_CATALOG[cabId]) return false;
+    const prev = app.selectedCabId;
+    app.selectedCabId = cabId;
+    if (opts && opts.silent && prev === cabId) {
+      return true;
+    }
+    const reason = opts && opts.source === "3d" ? "select_3d" : "select";
+    renderAll(reason);
+    return true;
   }
 
   /**
-   * 绑定 SVG 内各开关柜节点的点击与键盘选择事件
+   * 2D 一次系统图柜旁就地操作浮窗 (#sld-popover)
+   */
+  function ensureSldPopoverEl() {
+    let pop = document.getElementById("sld-popover");
+    if (!pop) {
+      const host =
+        document.getElementById("diagram-viewport-wrap") ||
+        document.getElementById("diagram-viewport");
+      if (!host) return null;
+      pop = document.createElement("div");
+      pop.id = "sld-popover";
+      pop.className = "sld-popover";
+      pop.hidden = true;
+      pop.setAttribute("role", "dialog");
+      pop.setAttribute("aria-modal", "false");
+      pop.setAttribute("aria-label", "开关柜就地操作");
+      host.appendChild(pop);
+    }
+
+    // 确保内部静态骨架节点齐全（兼容 index.html 预置骨架与动态兜底创建）
+    if (!document.getElementById("sld-popover-rows")) {
+      pop.innerHTML = "";
+      const head = document.createElement("div");
+      head.className = "sld-popover-head";
+      const tg = document.createElement("div");
+      tg.className = "sld-popover-title-group";
+      const tEl = document.createElement("div");
+      tEl.className = "sld-popover-title";
+      tEl.id = "sld-popover-title";
+      const sEl = document.createElement("div");
+      sEl.className = "sld-popover-sub";
+      sEl.id = "sld-popover-sub";
+      tg.appendChild(tEl);
+      tg.appendChild(sEl);
+
+      const cBtn = document.createElement("button");
+      cBtn.type = "button";
+      cBtn.className = "sld-popover-close";
+      cBtn.id = "sld-popover-close";
+      cBtn.setAttribute("aria-label", "关闭操作弹窗");
+      cBtn.textContent = "×";
+      head.appendChild(tg);
+      head.appendChild(cBtn);
+
+      const fb = document.createElement("div");
+      fb.className = "sld-popover-feedback";
+      fb.id = "sld-popover-feedback";
+      fb.hidden = true;
+
+      const rows = document.createElement("div");
+      rows.className = "sld-popover-rows";
+      rows.id = "sld-popover-rows";
+
+      pop.appendChild(head);
+      pop.appendChild(fb);
+      pop.appendChild(rows);
+    }
+
+    if (!pop._boundPopoverEvents) {
+      pop._boundPopoverEvents = true;
+      pop.addEventListener("click", function (e) {
+        e.stopPropagation();
+      });
+      pop.addEventListener("mousedown", function (e) {
+        e.stopPropagation();
+      });
+      const closeBtn = document.getElementById("sld-popover-close");
+      if (closeBtn) {
+        closeBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          closeSldPopover();
+        });
+      }
+    }
+    return pop;
+  }
+
+  function closeSldPopover() {
+    const wasOpen = app.popover.open;
+    app.popover.open = false;
+    app.popover.cabId = null;
+    app.popover.feedback = null;
+    const pop = document.getElementById("sld-popover");
+    if (pop) pop.hidden = true;
+    return wasOpen;
+  }
+
+  function openSldPopover(cabId) {
+    if (!cabId || !Topology.CABINET_CATALOG[cabId] || app.viewMode === "3d") return;
+    if (app.popover.cabId !== cabId) {
+      app.popover.feedback = null;
+    }
+    app.popover.open = true;
+    app.popover.cabId = cabId;
+    app.selectedCabId = cabId;
+    renderAll("select_2d_popover");
+  }
+
+  function positionSldPopover() {
+    const pop = document.getElementById("sld-popover");
+    if (!pop || pop.hidden || !app.popover.open || !app.popover.cabId) return;
+
+    const svg = document.getElementById("sld-canvas");
+    const host =
+      document.getElementById("diagram-viewport-wrap") ||
+      pop.offsetParent ||
+      document.getElementById("diagram-viewport");
+    if (!svg || !host) return;
+
+    const node = svg.querySelector('.sld-node[data-cab-id="' + app.popover.cabId + '"]');
+    if (!node) return;
+
+    const hostRect = host.getBoundingClientRect();
+    const nodeRect = node.getBoundingClientRect();
+    if (hostRect.width <= 0 || nodeRect.width <= 0) return;
+
+    const popW = pop.offsetWidth || 316;
+    const popH = pop.offsetHeight || 220;
+    const scrollX = host.scrollLeft || 0;
+    const scrollY = host.scrollTop || 0;
+    const visW = host.clientWidth || hostRect.width;
+    const visH = host.clientHeight || hostRect.height;
+
+    const minLeft = scrollX + 10;
+    const maxLeft = Math.max(minLeft, scrollX + visW - popW - 10);
+    const minTop = scrollY + 10;
+    const maxTop = Math.max(minTop, scrollY + visH - popH - 10);
+
+    const nodeLeft = nodeRect.left - hostRect.left + scrollX;
+    const nodeRight = nodeRect.right - hostRect.left + scrollX;
+    const nodeTop = nodeRect.top - hostRect.top + scrollY;
+
+    // 优先紧贴柜体右侧 12px，若靠近右侧边界则自动翻至柜体左侧 12px，并严格钳制在可视区域内
+    let left = nodeRight + 12;
+    if (left > maxLeft) {
+      left = nodeLeft - popW - 12;
+    }
+    let top = nodeTop + nodeRect.height * 0.5 - popH * 0.36;
+
+    left = Math.max(minLeft, Math.min(maxLeft, Math.round(left)));
+    top = Math.max(minTop, Math.min(maxTop, Math.round(top)));
+
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+  }
+
+  function renderSldPopover() {
+    const pop = ensureSldPopoverEl();
+    if (!pop) return;
+
+    if (!app.popover.open || !app.popover.cabId || app.viewMode === "3d") {
+      pop.hidden = true;
+      return;
+    }
+
+    const id = app.popover.cabId;
+    const meta = Topology.CABINET_CATALOG[id];
+    if (!meta) {
+      pop.hidden = true;
+      return;
+    }
+
+    const titleEl = document.getElementById("sld-popover-title");
+    const subEl = document.getElementById("sld-popover-sub");
+    const fbEl = document.getElementById("sld-popover-feedback");
+    const rowsEl = document.getElementById("sld-popover-rows");
+    if (!titleEl || !subEl || !fbEl || !rowsEl) return;
+
+    titleEl.textContent = meta.code + " · " + meta.name;
+
+    const cab = app.state.cabinets[id];
+    if (meta.kind === "source") {
+      subEl.textContent =
+        meta.section + " · " + (app.state.sources[id] ? "市电正常 10.2kV" : "市电失压 (<25%)");
+    } else if (cab) {
+      let subText = meta.drawingCode + " · " + (cab.truck === "work" ? "工作位" : "试验位");
+      if (meta.hasBreaker) {
+        subText += cab.breaker === "closed" ? " · 合闸" : " · 分闸";
+      }
+      if (cab.earth === "closed" || cab.groundWire) {
+        subText += " · 已接地";
+      }
+      if (meta.decommissioned) {
+        subText += " · 已拆退运";
+      }
+      subEl.textContent = subText;
+    }
+
+    // 内联五防闭锁与操作结果反馈条
+    fbEl.className = "sld-popover-feedback";
+    const fbData =
+      app.popover.feedback ||
+      (meta.decommissioned
+        ? { text: "原下游 APSA 设备已拆走退运，本柜锁定在试验位分闸状态。", level: "warn" }
+        : null);
+    if (fbData && fbData.text) {
+      fbEl.hidden = false;
+      fbEl.textContent = fbData.text;
+      if (fbData.level === "error") fbEl.classList.add("is-error");
+      else if (fbData.level === "success") fbEl.classList.add("is-success");
+      else if (fbData.level === "warn") fbEl.classList.add("is-warn");
+    } else {
+      fbEl.hidden = true;
+      fbEl.textContent = "";
+    }
+
+    // 就地倒闸操作按钮列表
+    rowsEl.innerHTML = "";
+
+    function addPopRow(label, valText, valClass, btnText, actionKey, onClick, disabled) {
+      const row = document.createElement("div");
+      row.className = "sld-popover-row";
+
+      const info = document.createElement("div");
+      info.className = "sld-popover-row-info";
+      const lbl = document.createElement("span");
+      lbl.className = "sld-popover-row-label";
+      lbl.textContent = label + ":";
+      const val = document.createElement("span");
+      val.className = "sld-popover-row-val" + (valClass ? " " + valClass : "");
+      val.textContent = valText;
+      info.appendChild(lbl);
+      info.appendChild(val);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "action-toggle-btn sld-popover-btn";
+      btn.setAttribute("data-pop-action", actionKey);
+      btn.textContent = btnText;
+      btn.disabled = Boolean(disabled);
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        onClick();
+      });
+
+      row.appendChild(info);
+      row.appendChild(btn);
+      rowsEl.appendChild(row);
+    }
+
+    if (meta.kind === "source") {
+      const isLive = Boolean(app.state.sources[id]);
+      addPopRow(
+        "外部进线电源",
+        isLive ? "正常 10.2kV" : "失压 (<25%)",
+        isLive ? "val-closed" : "val-warn",
+        isLive ? "模拟市电失压" : "恢复正常市电",
+        "source",
+        function () {
+          dispatchUserAction({ type: "source", cabId: id, target: !isLive });
+        },
+        false
+      );
+    } else if (cab) {
+      if (meta.hasBreaker) {
+        const isClosed = cab.breaker === "closed";
+        addPopRow(
+          "断路器开关",
+          isClosed ? "合闸位" : "分闸位",
+          isClosed ? "val-closed" : "val-open",
+          isClosed ? "执行分闸" : "执行合闸",
+          "breaker",
+          function () {
+            dispatchUserAction({
+              type: "breaker",
+              cabId: id,
+              target: isClosed ? "open" : "closed"
+            });
+          },
+          Boolean(meta.decommissioned)
+        );
+      }
+
+      if (meta.hasTruck) {
+        const isWork = cab.truck === "work";
+        addPopRow(
+          "手车/抽屉位置",
+          isWork ? "工作位" : "试验位",
+          isWork ? "" : "val-warn",
+          isWork ? "摇至试验位" : "摇至工作位",
+          "truck",
+          function () {
+            dispatchUserAction({
+              type: "truck",
+              cabId: id,
+              target: isWork ? "test" : "work"
+            });
+          },
+          Boolean(meta.decommissioned)
+        );
+      }
+
+      if (meta.hasEarth) {
+        const eClosed = cab.earth === "closed";
+        addPopRow(
+          "接地刀 (ESW)",
+          eClosed ? "合位 (已接地)" : "分位",
+          eClosed ? "val-warn" : "val-open",
+          eClosed ? "分开接地刀" : "合上接地刀",
+          "earth",
+          function () {
+            dispatchUserAction({
+              type: "earth",
+              cabId: id,
+              target: eClosed ? "open" : "closed"
+            });
+          },
+          Boolean(meta.decommissioned)
+        );
+      }
+
+      if (meta.hasTwoOfOneLock) {
+        const holder = app.state.vsi1KeyHolder;
+        if (holder === id) {
+          addPopRow(
+            "2选1措施锁",
+            "钥匙在本柜",
+            "val-open",
+            "施锁并取出钥匙",
+            "vsiKey",
+            function () {
+              dispatchUserAction({ type: "vsiKey", op: "take_" + id });
+            },
+            false
+          );
+        } else if (holder === "FREE") {
+          addPopRow(
+            "2选1措施锁",
+            "闭锁 (钥匙在手)",
+            "val-warn",
+            "插入钥匙解锁",
+            "vsiKey",
+            function () {
+              dispatchUserAction({ type: "vsiKey", op: "unlock_" + id });
+            },
+            false
+          );
+        } else {
+          addPopRow(
+            "2选1措施锁",
+            "闭锁 (钥匙在" + holder + ")",
+            "val-warn",
+            "前往 " + holder + " 取匙",
+            "navigateCab",
+            function () {
+              dispatchUserAction({ type: "navigateCab", cabId: holder });
+            },
+            false
+          );
+        }
+      }
+
+      if (meta.hasGroundWire) {
+        const gw = Boolean(cab.groundWire);
+        addPopRow(
+          "临时高压接地线",
+          gw ? "已挂接地线" : "未挂设",
+          gw ? "val-warn" : "",
+          gw ? "拆除接地线" : "验电挂接地线",
+          "groundWire",
+          function () {
+            dispatchUserAction({
+              type: "groundWire",
+              cabId: id,
+              target: !gw
+            });
+          },
+          false
+        );
+      }
+
+      if (meta.hasBztPlate) {
+        const bztOn = Boolean(app.state.bztLink);
+        addPopRow(
+          "BZTLINK 压板",
+          bztOn ? "已投用" : "已退出",
+          bztOn ? "val-open" : "val-warn",
+          bztOn ? "退出压板" : "投用压板",
+          "bztLink",
+          function () {
+            dispatchUserAction({
+              type: "bztLink",
+              target: !bztOn
+            });
+          },
+          false
+        );
+      }
+    }
+
+    pop.hidden = false;
+    positionSldPopover();
+  }
+
+  /**
+   * 绑定 SVG 内各开关柜节点的点击与键盘选择事件（点击直接弹出柜旁就地操作浮窗）
    */
   function bindSvgNodeEvents(svg) {
     const nodes = svg.querySelectorAll(".sld-node");
     nodes.forEach(function (node) {
-      function selectNode() {
+      function activateNode(e) {
+        if (e) e.stopPropagation();
         const cid = node.getAttribute("data-cab-id");
         if (cid) {
-          app.selectedCabId = cid;
-          renderAll();
+          openSldPopover(cid);
         }
       }
-      node.addEventListener("click", selectNode);
+      node.addEventListener("click", activateNode);
       node.addEventListener("keydown", function (e) {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          selectNode();
+          activateNode(e);
         }
       });
     });
   }
 
   /**
-   * 全量重绘视图
+   * 全量重绘 2D 视图并向 3D 配电间实时广播状态快照
    */
-  function renderAll() {
+  function renderAll(reason) {
     const derived = Engine.evaluateDerived(app.state);
     const curStepIdx = getCurrentStepIndex(derived);
     const sc = getActiveScenario();
@@ -688,211 +1359,131 @@
         : null;
 
     const svg = document.getElementById("sld-canvas");
-    Renderer.renderDiagram(svg, app.state, derived, {
-      selectedCabId: app.selectedCabId,
-      targetCabId: targetCabId
-    });
-    bindSvgNodeEvents(svg);
+    if (svg) {
+      Renderer.renderDiagram(svg, app.state, derived, {
+        selectedCabId: app.selectedCabId,
+        targetCabId: targetCabId
+      });
+      bindSvgNodeEvents(svg);
+    }
 
     renderStatusStrip(derived);
     renderGuidedPanel(derived);
     renderCabinetInspector();
     renderLogs();
-    renderSpecTable();
+    renderSldPopover();
+
+    notifySync(reason || "render", derived);
   }
 
-  // ==================== 变频器「一带二」交互式四阶段图解 ====================
-  const VSI_STAGES = [
-    {
-      title: "阶段 1：由 I段 G04 供电，软起动 1#空压机 C01.1",
-      body: "2选1 钥匙插在 I段 G04（II段 G12 被机械锁死在试验位，杜绝 I、II段合环）。操作员合上 G04 后，1#变频器得电并通过切换柜 BH01 → BH02 拖动 C01.1 从 0Hz 平滑升频至 50Hz，避免 3900kW 电机直起冲击电网。",
-      bullets: [
-        "G04 (I段变频进线): 工作位 · 合闸送电",
-        "BH02 (1#VSI出线1): 合闸输出 0 → 50Hz 变频电源至 C01.1",
-        "G03 (C01.1工频柜): 工作位 · 分闸待同期；G12 锁定在试验位"
-      ],
-      g03: false,
-      g04: true,
-      bh02: true,
-      g12: false,
-      bh03: false,
-      g11: false,
-      keyAt: "G04",
-      c1Text: "变频软起 0→50Hz",
-      c1Mode: "vsi",
-      c2Text: "停机待命",
-      c2Mode: "off"
+  /**
+   * 暴露给 3D 第一视角配电间的统一桥接接口 window.ALAppBridge
+   */
+  window.ALAppBridge = {
+    getSnapshot: function () {
+      return buildSnapshot();
     },
-    {
-      title: "阶段 2：50Hz 同频同相并网，C01.1 切入 G03 工频运行",
-      body: "当 1#变频器将 C01.1 带至 50Hz 时，BH01 柜内同期 PT 与 I段母线 PT 核对相位一致，自动合上工频柜 G03 接管 C01.1，随后自动分断 BH02 与 G04。此时 C01.1 转由 I段母线长期工频供电，1#变频器空出退回热备用！",
-      bullets: [
-        "G03 (C01.1工频柜): 合闸接管 3900kW 长期运行",
-        "G04 与 BH02: 自动分闸退出，G04 手车留在工作位（即应急表所称「变频在 C01.1 备用」）",
-        "1#变频器现已完全空闲，随时可重起 C01.1 或倒钥匙去起 C01.2"
-      ],
-      g03: true,
-      g04: false,
-      bh02: false,
-      g12: false,
-      bh03: false,
-      g11: false,
-      keyAt: "G04",
-      c1Text: "工频运行 50Hz",
-      c1Mode: "dol",
-      c2Text: "停机待起动",
-      c2Mode: "off"
+    dispatchAction: function (action) {
+      return dispatchActionWithResult(action);
     },
-    {
-      title: "阶段 3：取出 2选1 钥匙解锁 II段 G12，软起 2#空压机 C01.2",
-      body: "保持 C01.1 在 G03 工频运行不受影响！将分闸状态的 G04 手车摇至试验位，施锁取出全站唯一的「2选1措施锁钥匙」，插入 II段 G12 解锁并摇至工作位合闸。1#变频器改吃 II段电源（与 G11 同源同相），经 BH03 软起 C01.2。",
-      bullets: [
-        "为什么必须换吃 II段电源？因为 C01.2 最终要切入 II段工频柜 G11，变频器必须取 II段母线作为同频同相基准",
-        "G04 锁死在试验位，G12 合闸 + BH03 合闸拖动 C01.2 升速",
-        "C01.1 全程在 I段 G03 正常供气，毫无中断"
-      ],
-      g03: true,
-      g04: false,
-      bh02: false,
-      g12: true,
-      bh03: true,
-      g11: false,
-      keyAt: "G12",
-      c1Text: "工频运行 50Hz",
-      c1Mode: "dol",
-      c2Text: "变频软起 0→50Hz",
-      c2Mode: "vsi"
+    executeGuidedStep: function () {
+      return executeActiveGuidedStep();
     },
-    {
-      title: "阶段 4：双机同时工频运行，1#变频器在 C01.2 热备用",
-      body: "C01.2 升至 50Hz 同期后合上 G11 切入 II段工频运行，BH03 与 G12 自动分闸退回热备用（G12 手车留在工作位、开关分位）。这就是一套变频器能够让两台 3900kW 空压机同时满载运行的完整闭环。",
-      bullets: [
-        "C01.1 经 I段 G03 工频运行，C01.2 经 II段 G11 工频运行（两机同时供气）",
-        "G12 手车在工作位、开关分位（即应急表所称「变频在 C01.2 备用」）",
-        "若此时 C01.2 跳闸可直接合 G12 重起；若 C01.1 跳闸则需按阶段 3 反方向把 2选1 钥匙倒回 G04 重起"
-      ],
-      g03: true,
-      g04: false,
-      bh02: false,
-      g12: false,
-      bh03: false,
-      g11: true,
-      keyAt: "G12",
-      c1Text: "工频运行 50Hz",
-      c1Mode: "dol",
-      c2Text: "工频运行 50Hz",
-      c2Mode: "dol"
-    }
-  ];
-
-  function renderVsiMiniStage(stepIdx) {
-    const st = VSI_STAGES[stepIdx];
-    document.getElementById("vsi-step-title").textContent = st.title;
-    document.getElementById("vsi-step-body").textContent = st.body;
-    const ul = document.getElementById("vsi-step-bullets");
-    ul.innerHTML = "";
-    st.bullets.forEach(function (b) {
-      const li = document.createElement("li");
-      li.textContent = b;
-      ul.appendChild(li);
-    });
-
-    const svg = document.getElementById("vsi-mini-diagram");
-    while (svg.firstChild) svg.removeChild(svg.firstChild);
-    const NS = "http://www.w3.org/2000/svg";
-    function sEl(tag, attrs, txt) {
-      const n = document.createElementNS(NS, tag);
-      Object.keys(attrs).forEach(function (k) {
-        n.setAttribute(k, String(attrs[k]));
+    selectCabinet: function (cabId, opts) {
+      return selectCabinet(cabId, opts);
+    },
+    setViewMode: function (viewMode) {
+      const next = viewMode === "3d" ? "3d" : "2d";
+      if (app.viewMode === next) return app.viewMode;
+      app.viewMode = next;
+      const vpWrap = document.getElementById("diagram-viewport-wrap");
+      if (vpWrap) vpWrap.hidden = next === "3d";
+      if (next === "3d") {
+        closeSldPopover();
+      }
+      renderCabinetInspector();
+      notifySync("view");
+      return app.viewMode;
+    },
+    getViewMode: function () {
+      return app.viewMode;
+    },
+    loadScenario: function (idx) {
+      loadScenario(Number(idx));
+      return buildSnapshot();
+    },
+    resetScenario: function () {
+      loadScenario(app.scenarioIdx);
+      return buildSnapshot();
+    },
+    setSimMode: function (mode) {
+      const next = mode === "sandbox" ? "sandbox" : "guided";
+      app.mode = next;
+      document.querySelectorAll('input[name="sim-mode"]').forEach(function (r) {
+        r.checked = r.value === next;
       });
-      if (txt) n.textContent = txt;
-      return n;
+      if (next === "guided") {
+        loadScenario(app.scenarioIdx);
+      } else {
+        const presetEl = document.getElementById("preset-select");
+        loadSandboxPreset(presetEl ? presetEl.value : "normal");
+      }
+      return buildSnapshot();
+    },
+    loadSandboxPreset: function (presetKey) {
+      loadSandboxPreset(presetKey);
+      return buildSnapshot();
+    },
+    onSync: function (listener) {
+      if (typeof listener !== "function") return function () {};
+      syncListeners.push(listener);
+      if (app.initialized && app.state) {
+        try {
+          listener(buildSnapshot(), "init");
+        } catch (err) {
+          console.error("[ALAppBridge] onSync init callback error:", err);
+        }
+      }
+      return function unsubscribe() {
+        const idx = syncListeners.indexOf(listener);
+        if (idx >= 0) syncListeners.splice(idx, 1);
+      };
+    },
+    onFeedback: function (listener) {
+      if (typeof listener !== "function") return function () {};
+      feedbackListeners.push(listener);
+      return function unsubscribe() {
+        const idx = feedbackListeners.indexOf(listener);
+        if (idx >= 0) feedbackListeners.splice(idx, 1);
+      };
     }
-
-    const cLive = "#c92a2a";
-    const cVsi = "#0066b3";
-    const cOpen = "#1b7a43";
-    const cDead = "#94a3b8";
-    const cWarn = "#b45309";
-
-    // I段与II段10kV母线
-    svg.appendChild(sEl("line", { x1: 40, y1: 36, x2: 295, y2: 36, stroke: cLive, "stroke-width": 5 }));
-    svg.appendChild(sEl("text", { x: 45, y: 24, "font-size": 12, "font-weight": 700, fill: cLive }, "10kV I段母线 (带电)"));
-    svg.appendChild(sEl("line", { x1: 385, y1: 36, x2: 640, y2: 36, stroke: cLive, "stroke-width": 5 }));
-    svg.appendChild(sEl("text", { x: 390, y: 24, "font-size": 12, "font-weight": 700, fill: cLive }, "10kV II段母线 (带电)"));
-
-    // 连线
-    svg.appendChild(sEl("line", { x1: 110, y1: 36, x2: 110, y2: 246, stroke: st.g03 ? cLive : cDead, "stroke-width": 2.6 }));
-    svg.appendChild(sEl("polyline", { points: "240,36 240,145 290,145", fill: "none", stroke: st.g04 ? cVsi : cDead, "stroke-width": 2.6 }));
-    svg.appendChild(sEl("polyline", { points: "440,36 440,145 390,145", fill: "none", stroke: st.g12 ? cVsi : cDead, "stroke-width": 2.6 }));
-    svg.appendChild(sEl("line", { x1: 570, y1: 36, x2: 570, y2: 246, stroke: st.g11 ? cLive : cDead, "stroke-width": 2.6 }));
-
-    // 1#变频器 -> BH02/BH03 -> 电机
-    const vsiActive = st.g04 || st.g12;
-    svg.appendChild(sEl("line", { x1: 340, y1: 166, x2: 340, y2: 186, stroke: vsiActive ? cVsi : cDead, "stroke-width": 2.6 }));
-    svg.appendChild(sEl("polyline", { points: "340,186 265,186 265,264 175,264", fill: "none", stroke: st.bh02 ? cVsi : cDead, "stroke-width": 2.6 }));
-    svg.appendChild(sEl("polyline", { points: "340,186 415,186 415,264 505,264", fill: "none", stroke: st.bh03 ? cVsi : cDead, "stroke-width": 2.6 }));
-
-    // 2选1钥匙联锁横线
-    svg.appendChild(sEl("line", { x1: 240, y1: 86, x2: 440, y2: 86, stroke: cWarn, "stroke-width": 1.4, "stroke-dasharray": "4 3" }));
-    svg.appendChild(sEl("rect", { x: 288, y: 74, width: 104, height: 22, rx: 4, fill: "#fffbeb", stroke: cWarn }));
-    svg.appendChild(sEl("text", { x: 340, y: 89, "text-anchor": "middle", "font-size": 10.5, "font-weight": 700, fill: cWarn }, "钥匙在 " + st.keyAt));
-
-    function miniBox(cx, cy, label, closed, isVsi, subTxt) {
-      const col = closed ? (isVsi ? cVsi : cLive) : cOpen;
-      svg.appendChild(sEl("rect", { x: cx - 44, y: cy - 20, width: 88, height: 40, rx: 4, fill: "#ffffff", stroke: closed ? col : "#94a3b8", "stroke-width": 1.6 }));
-      svg.appendChild(sEl("text", { x: cx, y: cy - 4, "text-anchor": "middle", "font-size": 11, "font-weight": 700, fill: "#0f1d2e" }, label));
-      svg.appendChild(sEl("text", { x: cx, y: cy + 12, "text-anchor": "middle", "font-size": 10, "font-weight": 700, fill: subTxt.indexOf("闭锁") >= 0 ? cWarn : col }, subTxt));
-    }
-
-    miniBox(110, 86, "G03 工频柜", st.g03, false, st.g03 ? "合闸运行" : "分闸");
-    miniBox(240, 86, "G04 变频I段", st.g04, true, st.keyAt !== "G04" ? "试验位闭锁" : st.g04 ? "工作位·合闸" : "工作位·热备");
-    miniBox(440, 86, "G12 变频II段", st.g12, true, st.keyAt !== "G12" ? "试验位闭锁" : st.g12 ? "工作位·合闸" : "工作位·热备");
-    miniBox(570, 86, "G11 工频柜", st.g11, false, st.g11 ? "合闸运行" : "分闸");
-
-    // 1#变频器本体
-    svg.appendChild(sEl("rect", { x: 282, y: 126, width: 116, height: 40, rx: 5, fill: vsiActive ? "#edf6fd" : "#ffffff", stroke: vsiActive ? cVsi : "#94a3b8", "stroke-width": 1.8 }));
-    svg.appendChild(sEl("text", { x: 340, y: 144, "text-anchor": "middle", "font-size": 11.5, "font-weight": 700, fill: "#0f1d2e" }, "1# 中压变频器"));
-    svg.appendChild(sEl("text", { x: 340, y: 159, "text-anchor": "middle", "font-size": 10, "font-weight": 600, fill: vsiActive ? cVsi : "#52637a" }, vsiActive ? "拖动输出中" : "分闸热备"));
-
-    miniBox(265, 218, "BH02 切换1", st.bh02, true, st.bh02 ? "合闸" : "分闸");
-    miniBox(415, 218, "BH03 切换2", st.bh03, true, st.bh03 ? "合闸" : "分闸");
-
-    function miniMotor(cx, cy, name, txt, mode) {
-      const col = mode === "dol" ? cLive : mode === "vsi" ? cVsi : "#94a3b8";
-      const bg = mode === "dol" ? "#fff5f5" : mode === "vsi" ? "#edf6fd" : "#ffffff";
-      svg.appendChild(sEl("rect", { x: cx - 64, y: cy - 24, width: 128, height: 48, rx: 24, fill: bg, stroke: col, "stroke-width": 2 }));
-      svg.appendChild(sEl("text", { x: cx, y: cy - 4, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: "#0f1d2e" }, name));
-      svg.appendChild(sEl("text", { x: cx, y: cy + 13, "text-anchor": "middle", "font-size": 10.5, "font-weight": 700, fill: mode === "off" ? "#52637a" : col }, txt));
-    }
-
-    miniMotor(115, 270, "C01.1 (3900kW)", st.c1Text, st.c1Mode);
-    miniMotor(565, 270, "C01.2 (3900kW)", st.c2Text, st.c2Mode);
-  }
+  };
 
   /**
    * 初始化填充下拉菜单与事件绑定
    */
   function initUI() {
-    // 填充 12 套操作票分组下拉菜单
     const scSelect = document.getElementById("scenario-select");
-    const groups = {};
-    Scenarios.forEach(function (sc, idx) {
-      if (!groups[sc.group]) {
-        const optGroup = document.createElement("optgroup");
-        optGroup.label = sc.group;
-        groups[sc.group] = optGroup;
-        scSelect.appendChild(optGroup);
-      }
-      const opt = document.createElement("option");
-      opt.value = String(idx);
-      opt.textContent = sc.title;
-      groups[sc.group].appendChild(opt);
-    });
+    if (scSelect) {
+      const groups = {};
+      Scenarios.forEach(function (sc, idx) {
+        if (!groups[sc.group]) {
+          const optGroup = document.createElement("optgroup");
+          optGroup.label = sc.group;
+          groups[sc.group] = optGroup;
+          scSelect.appendChild(optGroup);
+        }
+        const opt = document.createElement("option");
+        opt.value = String(idx);
+        opt.textContent = sc.title;
+        groups[sc.group].appendChild(opt);
+      });
 
-    scSelect.addEventListener("change", function () {
-      loadScenario(Number(scSelect.value));
-    });
+      scSelect.addEventListener("change", function () {
+        loadScenario(Number(scSelect.value));
+        returnFocusTo3dCanvasIfActive(scSelect);
+      });
+    }
 
     // 模式切换：引导模式 vs 自由沙盒
     document.querySelectorAll('input[name="sim-mode"]').forEach(function (radio) {
@@ -902,99 +1493,121 @@
         if (app.mode === "guided") {
           loadScenario(app.scenarioIdx);
         } else {
-          const presetKey = document.getElementById("preset-select").value;
-          loadSandboxPreset(presetKey);
+          const presetEl = document.getElementById("preset-select");
+          loadSandboxPreset(presetEl ? presetEl.value : "normal");
         }
+        returnFocusTo3dCanvasIfActive(radio);
       });
     });
 
     // 自由沙盒预设工况切换
-    document.getElementById("preset-select").addEventListener("change", function (e) {
-      if (app.mode === "sandbox") {
-        loadSandboxPreset(e.target.value);
-      }
-    });
+    const presetSelect = document.getElementById("preset-select");
+    if (presetSelect) {
+      presetSelect.addEventListener("change", function (e) {
+        if (app.mode === "sandbox") {
+          loadSandboxPreset(e.target.value);
+        }
+        returnFocusTo3dCanvasIfActive(e.target);
+      });
+    }
 
     // 变频起动策略切换
-    document.getElementById("vsi-mode-select").addEventListener("change", function (e) {
-      app.state.vsiTransferMode = e.target.value;
-      addLog(
-        "变频起动策略已设为: " +
-          (e.target.value === "transfer" ? "软起至 50Hz 自动同期切工频" : "保持变频器持续带载"),
-        false
-      );
-    });
+    const vsiModeSelect = document.getElementById("vsi-mode-select");
+    if (vsiModeSelect) {
+      vsiModeSelect.addEventListener("change", function (e) {
+        app.state.vsiTransferMode = e.target.value;
+        addLog(
+          "变频起动策略已设为: " +
+            (e.target.value === "transfer" ? "软起至 50Hz 自动同期切工频" : "保持变频器持续带载"),
+          false
+        );
+        notifySync("vsi_mode");
+        returnFocusTo3dCanvasIfActive(e.target);
+      });
+    }
 
     // 引导操作票「执行当前步骤」按钮
-    document.getElementById("exec-step-btn").addEventListener("click", function () {
-      const derived = Engine.evaluateDerived(app.state);
-      const curIdx = getCurrentStepIndex(derived);
-      const sc = getActiveScenario();
-      if (curIdx < 0 || curIdx >= sc.steps.length) return;
+    const execStepBtn = document.getElementById("exec-step-btn");
+    if (execStepBtn) {
+      execStepBtn.addEventListener("click", function (e) {
+        executeActiveGuidedStep();
+        returnFocusTo3dCanvasIfActive(e.currentTarget);
+      });
+    }
 
-      const step = sc.steps[curIdx];
-      if (step.kind === "check") {
-        if (!step.check(app.state, derived)) {
-          setFeedback("核对未通过：当前设备状态与步骤要求不一致，请先检查对应开关柜状态。", "error");
-          return;
-        }
-        app.confirmedChecks[curIdx] = true;
-        addLog("已核对确认: " + step.text, false);
-        setFeedback("核对确认完成: " + step.text, "success");
+    // 重置当前操作票按钮
+    const resetScenarioBtn = document.getElementById("reset-scenario-btn");
+    if (resetScenarioBtn) {
+      resetScenarioBtn.addEventListener("click", function (e) {
+        loadScenario(app.scenarioIdx);
+        returnFocusTo3dCanvasIfActive(e.currentTarget);
+      });
+    }
 
-        const nextIdx = getCurrentStepIndex(Engine.evaluateDerived(app.state));
-        if (nextIdx < sc.steps.length && sc.steps[nextIdx].cabId) {
-          app.selectedCabId = sc.steps[nextIdx].cabId;
+    // 视图缩放按钮
+    const zoomInBtn = document.getElementById("zoom-in-btn");
+    const zoomOutBtn = document.getElementById("zoom-out-btn");
+    const zoomResetBtn = document.getElementById("zoom-reset-btn");
+    function applyZoom() {
+      const svg = document.getElementById("sld-canvas");
+      if (svg) svg.style.width = Math.round(app.zoom * 100) + "%";
+      if (zoomResetBtn) zoomResetBtn.textContent = Math.round(app.zoom * 100) + "%";
+      positionSldPopover();
+    }
+    if (zoomInBtn) {
+      zoomInBtn.addEventListener("click", function () {
+        app.zoom = Math.min(1.5, Number((app.zoom + 0.15).toFixed(2)));
+        applyZoom();
+      });
+    }
+    if (zoomOutBtn) {
+      zoomOutBtn.addEventListener("click", function () {
+        app.zoom = Math.max(0.85, Number((app.zoom - 0.15).toFixed(2)));
+        applyZoom();
+      });
+    }
+    if (zoomResetBtn) {
+      zoomResetBtn.addEventListener("click", function () {
+        app.zoom = 1.0;
+        applyZoom();
+      });
+    }
+
+    // 点击一次图空白背景、横向滚动、按 Esc 或窗口缩放时管理 2D 就地操作浮窗
+    const diagramViewport = document.getElementById("diagram-viewport");
+    if (diagramViewport) {
+      diagramViewport.addEventListener("click", function (e) {
+        if (!app.popover.open) return;
+        const target = e.target;
+        if (target && typeof target.closest === "function") {
+          if (target.closest(".sld-node") || target.closest("#sld-popover")) return;
         }
-        renderAll();
-      } else if (step.action) {
-        dispatchUserAction(step.action);
+        closeSldPopover();
+      });
+      diagramViewport.addEventListener(
+        "scroll",
+        function () {
+          if (app.popover.open && app.viewMode === "2d") {
+            positionSldPopover();
+          }
+        },
+        { passive: true }
+      );
+    }
+
+    window.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && app.popover.open && app.viewMode === "2d") {
+        closeSldPopover();
       }
     });
 
-    // 重置当前操作票按钮
-    document.getElementById("reset-scenario-btn").addEventListener("click", function () {
-      loadScenario(app.scenarioIdx);
+    window.addEventListener("resize", function () {
+      if (app.popover.open && app.viewMode === "2d") {
+        positionSldPopover();
+      }
     });
 
-    // 视图缩放按钮
-    function applyZoom() {
-      const svg = document.getElementById("sld-canvas");
-      svg.style.width = Math.round(app.zoom * 100) + "%";
-      document.getElementById("zoom-reset-btn").textContent = Math.round(app.zoom * 100) + "%";
-    }
-    document.getElementById("zoom-in-btn").addEventListener("click", function () {
-      app.zoom = Math.min(1.5, Number((app.zoom + 0.15).toFixed(2)));
-      applyZoom();
-    });
-    document.getElementById("zoom-out-btn").addEventListener("click", function () {
-      app.zoom = Math.max(0.85, Number((app.zoom - 0.15).toFixed(2)));
-      applyZoom();
-    });
-    document.getElementById("zoom-reset-btn").addEventListener("click", function () {
-      app.zoom = 1.0;
-      applyZoom();
-    });
-
-    // 台账表格按母线段筛选
-    document.getElementById("table-filter").addEventListener("change", renderSpecTable);
-
-    // 变频器一带二 4步标签页切换
-    const vsiTabs = document.querySelectorAll(".vsi-tab");
-    vsiTabs.forEach(function (tab) {
-      tab.addEventListener("click", function () {
-        vsiTabs.forEach(function (t) {
-          t.classList.remove("is-active");
-          t.setAttribute("aria-selected", "false");
-        });
-        tab.classList.add("is-active");
-        tab.setAttribute("aria-selected", "true");
-        renderVsiMiniStage(Number(tab.getAttribute("data-vsi-step")));
-      });
-    });
-
-    // 默认初始化：先展示最常令非电气人员困惑的「1#变频器跨段倒2选1钥匙重起 C01.2」操作票，同时绘制阶段0图解
-    renderVsiMiniStage(0);
+    app.initialized = true;
     loadScenario(0);
   }
 
