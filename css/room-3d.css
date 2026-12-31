@@ -31,6 +31,29 @@
   color: #ffffff;
 }
 
+.room-sens-select {
+  min-width: 108px;
+  min-height: 32px;
+  padding: 0.25rem 0.55rem;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.room-sens-select:hover {
+  border-color: var(--accent);
+}
+
+.room-sens-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .room-toolbar-hint {
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -1655,6 +1678,7 @@ body.room-3d-fs-lock {
 
   .room-crosshair,
   .room-crosshair .crosshair-dot,
+  .room-sens-select,
   .room-fs-lock-btn,
   .room-exit-fs-btn,
   .room-mobile-bp-btn,

@@ -12,9 +12,14 @@
   const FLOOR_WALK_SPEED = 3.8;
   const MAX_PITCH = (70 * Math.PI) / 180;
   const MIN_PITCH = -MAX_PITCH;
-  const POINTER_LOCK_SENSITIVITY = 0.002;
-  const DRAG_LOOK_SENSITIVITY = 0.0028;
-  const POINTER_LOCK_SPIKE_CLAMP = 65;
+  const POINTER_LOCK_SENSITIVITY = 0.0022;
+  const DRAG_LOOK_SENSITIVITY = 0.0032;
+  const POINTER_LOCK_SPIKE_CLAMP = 260;
+  const POINTER_LOCK_GLITCH_DROP = 500;
+  const HVX_CULL_DIST_SQ = 9.5 * 9.5;
+  const HVX_CULL_MOVE_THRESHOLD_SQ = 0.4 * 0.4;
+  const MOUSE_SENS_STORAGE_KEY = "al_3d_mouse_sens";
+  const MOUSE_SENS_PRESETS = { low: 0.7, medium: 1.0, high: 1.45 };
   const INTERACT_MAX_DIST = 5.4;
   const RAYCAST_THROTTLE_MS = 50; // <= 20 Hz 节流射线检测
 
@@ -307,7 +312,7 @@
   function createCanvasTexture(canvas, repeatX, repeatY) {
     const tex = new THREE.CanvasTexture(canvas);
     tex.encoding = THREE.sRGBEncoding;
-    tex.anisotropy = 2;
+    tex.anisotropy = Math.max(1, sceneApp.maxAnisotropy || 4);
     if (repeatX || repeatY) {
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
@@ -461,7 +466,7 @@
     drawStripeRect(cw - border, 0, border, ch);
 
     const tex = createCanvasTexture(c, 1, 1);
-    tex.anisotropy = 8;
+    tex.anisotropy = Math.max(1, sceneApp.maxAnisotropy || 4);
     return tex;
   }
 
@@ -877,128 +882,70 @@
     ctx.fillText(statusText, w / 2, 224);
   }
 
-  // ==================== Round-8 共享 PBR 材质/几何体缓存与实景 10kV PIX 高清面板绘制 ====================
+  // ==================== 共享轻量 Lambert/Phong 材质与几何体缓存 ====================
 
   let SHARED_CAB_ASSETS = null;
 
   function getSharedCabinetAssets() {
     if (SHARED_CAB_ASSETS) return SHARED_CAB_ASSETS;
 
-    const steelMat = new THREE.MeshStandardMaterial({
-      color: 0xcfcfd0,
-      roughness: 0.52,
-      metalness: 0.14
+    const steelMat = new THREE.MeshLambertMaterial({ color: 0xcfcfd0 });
+    const darkInteriorMat = new THREE.MeshLambertMaterial({ color: 0x1b2028 });
+    const pixOuterMat = new THREE.MeshLambertMaterial({ color: 0x525860 });
+    const pixInnerMat = new THREE.MeshLambertMaterial({ color: 0x8b9095 });
+    const relayCaseMat = new THREE.MeshLambertMaterial({ color: 0x32373c });
+    const meterCaseMat = new THREE.MeshLambertMaterial({ color: 0x282c30 });
+    const cd40CaseMat = new THREE.MeshLambertMaterial({ color: 0xc5c8ca });
+    const cvdCaseMat = new THREE.MeshLambertMaterial({ color: 0x23262a });
+    const epdmRubberMat = new THREE.MeshLambertMaterial({ color: 0x1b1e21 });
+    const blackPlasticMat = new THREE.MeshLambertMaterial({ color: 0x1e2227 });
+    const handleMat = new THREE.MeshPhongMaterial({
+      color: 0x363b42,
+      specular: 0x5a6573,
+      shininess: 42
     });
-    const darkInteriorMat = new THREE.MeshStandardMaterial({
-      color: 0x1b2028,
-      roughness: 0.78,
-      metalness: 0.28
+    const chromeMat = new THREE.MeshPhongMaterial({
+      color: 0xd2d7dc,
+      specular: 0xffffff,
+      shininess: 96
     });
-    const pixOuterMat = new THREE.MeshStandardMaterial({
-      color: 0x525860,
-      roughness: 0.38,
-      metalness: 0.32
+    const darkSteelMat = new THREE.MeshPhongMaterial({
+      color: 0x4b5563,
+      specular: 0x8b97a6,
+      shininess: 54
     });
-    const pixInnerMat = new THREE.MeshStandardMaterial({
-      color: 0x8b9095,
-      roughness: 0.4,
-      metalness: 0.28
+    const brassMat = new THREE.MeshPhongMaterial({
+      color: 0xd4b66a,
+      specular: 0xfff3c4,
+      shininess: 82
     });
-    const relayCaseMat = new THREE.MeshStandardMaterial({
-      color: 0x32373c,
-      roughness: 0.48,
-      metalness: 0.16
-    });
-    const meterCaseMat = new THREE.MeshStandardMaterial({
-      color: 0x282c30,
-      roughness: 0.46,
-      metalness: 0.18
-    });
-    const cd40CaseMat = new THREE.MeshStandardMaterial({
-      color: 0xc5c8ca,
-      roughness: 0.52,
-      metalness: 0.14
-    });
-    const cvdCaseMat = new THREE.MeshStandardMaterial({
-      color: 0x23262a,
-      roughness: 0.44,
-      metalness: 0.2
-    });
-    const epdmRubberMat = new THREE.MeshStandardMaterial({
-      color: 0x1b1e21,
-      roughness: 0.82,
-      metalness: 0.06
-    });
-    const blackPlasticMat = new THREE.MeshStandardMaterial({
-      color: 0x1e2227,
-      roughness: 0.42,
-      metalness: 0.18
-    });
-    const handleMat = new THREE.MeshStandardMaterial({
-      color: 0x32363b,
-      roughness: 0.4,
-      metalness: 0.35
-    });
-    const chromeMat = new THREE.MeshStandardMaterial({
-      color: 0xc8cdd2,
-      roughness: 0.22,
-      metalness: 0.86
-    });
-    const darkSteelMat = new THREE.MeshStandardMaterial({
-      color: 0x47505a,
-      roughness: 0.38,
-      metalness: 0.68
-    });
-    const brassMat = new THREE.MeshStandardMaterial({
-      color: 0xc9af66,
-      roughness: 0.3,
-      metalness: 0.82
-    });
-    const phenolicMat = new THREE.MeshStandardMaterial({
-      color: 0x9e9a7a,
-      roughness: 0.68,
-      metalness: 0.05
-    });
+    const phenolicMat = new THREE.MeshLambertMaterial({ color: 0x9e9a7a });
     const whiteBarMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-    const redPushMat = new THREE.MeshStandardMaterial({
+    const redPushMat = new THREE.MeshLambertMaterial({
       color: 0xdc2626,
-      emissive: 0x280505,
-      roughness: 0.32,
-      metalness: 0.15
+      emissive: 0x280505
     });
-    const glassMat = new THREE.MeshStandardMaterial({
+    const glassMat = new THREE.MeshPhongMaterial({
       color: 0x9ec0de,
+      specular: 0xe0f2fe,
+      shininess: 110,
       transparent: true,
       opacity: 0.22,
-      roughness: 0.08,
-      metalness: 0.45,
       side: THREE.DoubleSide
     });
-    const goldKeyMat = new THREE.MeshStandardMaterial({
+    const goldKeyMat = new THREE.MeshPhongMaterial({
       color: 0xfacc15,
       emissive: 0x3d1902,
-      roughness: 0.24,
-      metalness: 0.86
+      specular: 0xfffbeb,
+      shininess: 92
     });
-    const lotoRedMat = new THREE.MeshStandardMaterial({
-      color: 0xdc2626,
-      roughness: 0.38,
-      metalness: 0.2
-    });
-    const lotoBlueMat = new THREE.MeshStandardMaterial({
-      color: 0x1d4ed8,
-      roughness: 0.38,
-      metalness: 0.2
-    });
-    const poleMat = new THREE.MeshStandardMaterial({
-      color: 0x8b3a2b,
-      roughness: 0.42,
-      metalness: 0.22
-    });
-    const chassisMat = new THREE.MeshStandardMaterial({
+    const lotoRedMat = new THREE.MeshLambertMaterial({ color: 0xdc2626 });
+    const lotoBlueMat = new THREE.MeshLambertMaterial({ color: 0x1d4ed8 });
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x8b3a2b });
+    const chassisMat = new THREE.MeshPhongMaterial({
       color: 0x64748b,
-      roughness: 0.44,
-      metalness: 0.66
+      specular: 0x94a3b8,
+      shininess: 48
     });
 
     // 共享缓存几何体 (跨全部 28 面柜与房间建筑 InstancedMesh 复用，保障极低 Draw Call 与 60FPS+)
@@ -1014,23 +961,19 @@
     const poleGeom = new THREE.CylinderGeometry(0.072, 0.072, 0.44, 12);
     const midDoorCutoutGeom = buildMidDoorCutoutGeometry(0.886, 0.84, 0.24, 0.26, 0.145);
 
-    const instMatteStdMat = new THREE.MeshStandardMaterial({
+    const instMatteStdMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const instMetalStdMat = new THREE.MeshPhongMaterial({
       color: 0xffffff,
-      roughness: 0.56,
-      metalness: 0.18
-    });
-    const instMetalStdMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.3,
-      metalness: 0.72
+      specular: 0xdbe4ee,
+      shininess: 68
     });
     const instBasicWhiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     const lampInstMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     const barInstMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    const earthLeverInstMat = new THREE.MeshStandardMaterial({
+    const earthLeverInstMat = new THREE.MeshPhongMaterial({
       color: 0xffffff,
-      roughness: 0.38,
-      metalness: 0.52
+      specular: 0x94a3b8,
+      shininess: 52
     });
 
     // 模块级共享离屏仪器画布，用于零分配绘入各柜合并前门画布的 3D 凸起子贴图区域
@@ -2714,10 +2657,13 @@
    */
   function paintCabinetFrontCanvas(canvas, vis, layout) {
     const ctx = canvas.getContext("2d");
-    paintPixUpperRegion(ctx, canvas.width, 640, vis, layout);
+    ctx.save();
+    ctx.scale(canvas.width / 768, canvas.height / 900);
+    paintPixUpperRegion(ctx, 768, 640, vis, layout);
     ctx.fillStyle = "#5A616A";
-    ctx.fillRect(0, 640, canvas.width, 4);
-    paintPixLowerRegion(ctx, 644, canvas.width, 256, vis);
+    ctx.fillRect(0, 640, 768, 4);
+    paintPixLowerRegion(ctx, 644, 768, 256, vis);
+    ctx.restore();
   }
 
   // ==================== 三维场景核心控制器 ====================
@@ -2816,6 +2762,10 @@
       frameSamples: new Float32Array(60),
       frameSampleCount: 0,
       frameSampleIdx: 0,
+      rafSamples: new Float32Array(60),
+      rafSampleCount: 0,
+      rafSampleIdx: 0,
+      lastRafTs: 0,
       lastFlipSetupMs: 0,
       textureRedraws: 0,
       lastRaycastMs: 0,
@@ -2823,6 +2773,13 @@
       lastRayState: new Int32Array(8),
       lastGameClockSyncMs: 0
     },
+
+    maxAnisotropy: 4,
+    mouseSensPreset: "medium",
+    mouseSensScale: 1.0,
+    lastHvxCullPos: { x: 9999, z: 9999 },
+    visibleHvxCount: 0,
+    materialAudit: { standard: 0, lambert: 0, phong: 0, basic: 0 },
 
     // 第一视角状态与丝滑阻尼视角/惯性速度
     playerPos: { x: 0, y: 1.65, z: 12.6 },
@@ -2925,6 +2882,7 @@
       roomLocalAlarmResetBtn: document.getElementById("room-local-alarm-reset-btn"),
       pointerLockBtn: document.getElementById("room-pointer-lock-btn"),
       resetViewBtn: document.getElementById("room-reset-view-btn"),
+      mouseSensSelect: document.getElementById("room-mouse-sens-select"),
       crosshair: document.getElementById("room-crosshair"),
       aimPrompt: document.getElementById("room-aim-prompt"),
       handSlot: document.getElementById("room-hand-slot"),
@@ -2945,11 +2903,7 @@
     const wallTex = createWallDadoTexture();
     const floorTex = createEpoxyFloorTexture();
     const yellowMat = new THREE.MeshBasicMaterial({ color: 0xeab308 });
-    const ceilingMat = new THREE.MeshStandardMaterial({
-      color: 0xe6eaef,
-      roughness: 0.9,
-      metalness: 0.05
-    });
+    const ceilingMat = new THREE.MeshLambertMaterial({ color: 0xe6eaef });
 
     const b = cfg.bounds || { minX: -4.55, maxX: 3.8, minZ: -16.1, maxZ: 15.7 };
     const hallW = b.maxX - b.minX;
@@ -2958,11 +2912,7 @@
     const hallCz = (b.minZ + b.maxZ) / 2;
 
     // 1. 封闭矩形 10kV 配电大厅深灰工业环氧地坪 (#5A5F65)
-    const floorMatMain = new THREE.MeshStandardMaterial({
-      map: floorTex,
-      roughness: 0.34,
-      metalness: 0.12
-    });
+    const floorMatMain = new THREE.MeshLambertMaterial({ map: floorTex });
     const mainFloor = new THREE.Mesh(new THREE.PlaneGeometry(hallW, hallD), floorMatMain);
     mainFloor.rotation.x = -Math.PI / 2;
     mainFloor.position.set(hallCx, 0, hallCz);
@@ -2983,11 +2933,7 @@
       const wt = wallTex.clone();
       wt.needsUpdate = true;
       wt.repeat.set(Math.max(1, Math.round(span / 3.2)), 1);
-      const mat = new THREE.MeshStandardMaterial({
-        map: wt,
-        roughness: 0.85,
-        metalness: 0.04
-      });
+      const mat = new THREE.MeshLambertMaterial({ map: wt });
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w.width, w.height, w.depth), mat);
       mesh.position.set(w.x, w.height / 2, w.z);
       scene.add(mesh);
@@ -3041,11 +2987,7 @@
       );
       const matMesh = new THREE.Mesh(
         new THREE.BoxGeometry(m.width, 0.012, m.depth),
-        new THREE.MeshStandardMaterial({
-          map: matTex,
-          roughness: 0.78,
-          metalness: 0.04
-        })
+        new THREE.MeshLambertMaterial({ map: matTex })
       );
       matMesh.position.set(m.x, 0.006, m.z);
       matMesh.rotation.y = m.rotationY || 0;
@@ -3062,11 +3004,7 @@
     const hazardRW = createHazardStripeTexture("#DC2626", "#F8FAFC", 4, 1);
     const hazardGuardMat = new THREE.MeshBasicMaterial({ map: hazardYB });
     const vfdLouverTex = createVfdLouverTexture();
-    const vfdLouverMat = new THREE.MeshStandardMaterial({
-      map: vfdLouverTex,
-      roughness: 0.55,
-      metalness: 0.15
-    });
+    const vfdLouverMat = new THREE.MeshLambertMaterial({ map: vfdLouverTex });
     const sldBoardTex = createSldWallboardTexture();
     const dcBankTex = createDcAuxBankTexture();
     const ppeTex = createPpeCabinetTexture();
@@ -3105,7 +3043,7 @@
 
         const stripe = new THREE.Mesh(
           new THREE.BoxGeometry(w + 0.02, 0.06, d - 0.12),
-          new THREE.MeshStandardMaterial({ color: 0x334155, emissive: 0x000000 })
+          new THREE.MeshLambertMaterial({ color: 0x334155, emissive: 0x000000 })
         );
         stripe.position.set(0, 0.05, 0);
         g.add(stripe);
@@ -3131,7 +3069,7 @@
         vhCtx.fillText("Schneider Electric", 488, 42);
         const hdrFace = new THREE.Mesh(
           new THREE.PlaneGeometry(w + 0.01, 0.14),
-          new THREE.MeshStandardMaterial({ map: createCanvasTexture(vfdHdrCanvas), roughness: 0.36 })
+          new THREE.MeshLambertMaterial({ map: createCanvasTexture(vfdHdrCanvas) })
         );
         hdrFace.position.set(0, h - 0.09, d / 2 + 0.036);
         g.add(hdrFace);
@@ -3175,9 +3113,8 @@
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xdcdedb);
         const front = new THREE.Mesh(
           new THREE.PlaneGeometry(w - 0.02, h - 0.04),
-          new THREE.MeshStandardMaterial({
-            map: createReactorPairTexture(p.label, p.sublabel),
-            roughness: 0.45
+          new THREE.MeshLambertMaterial({
+            map: createReactorPairTexture(p.label, p.sublabel)
           })
         );
         front.position.set(0, h / 2, d / 2 + 0.01);
@@ -3213,7 +3150,7 @@
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, -0.78, 0.18, 0.42, 0.42, 0.36, 0.34, 0xeab308);
         const cone = new THREE.Mesh(
           new THREE.ConeGeometry(0.14, 0.48, 12),
-          new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45 })
+          new THREE.MeshLambertMaterial({ color: 0xf97316 })
         );
         cone.position.set(0.78, 0.24, 0.42);
         g.add(cone);
@@ -3221,7 +3158,7 @@
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xd4d8dc);
         const front = new THREE.Mesh(
           new THREE.PlaneGeometry(w - 0.02, h - 0.02),
-          new THREE.MeshStandardMaterial({ map: dcBankTex, roughness: 0.4 })
+          new THREE.MeshLambertMaterial({ map: dcBankTex })
         );
         front.position.set(0, h / 2, d / 2 + 0.01);
         g.add(front);
@@ -3256,7 +3193,7 @@
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0x1d4ed8);
         const front = new THREE.Mesh(
           new THREE.PlaneGeometry(w - 0.02, h - 0.02),
-          new THREE.MeshStandardMaterial({ map: ppeTex, roughness: 0.4 })
+          new THREE.MeshLambertMaterial({ map: ppeTex })
         );
         front.position.set(0, h / 2, d / 2 + 0.01);
         g.add(front);
@@ -3284,7 +3221,7 @@
       } else if (p.kind === "sld_wallboard") {
         const board = new THREE.Mesh(
           new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshStandardMaterial({ map: sldBoardTex, roughness: 0.35 })
+          new THREE.MeshLambertMaterial({ map: sldBoardTex })
         );
         board.position.y = h / 2;
         g.add(board);
@@ -3552,14 +3489,11 @@
     const initTruckZ = truckTestZ + (truckWorkZ - truckTestZ) * initRatio;
     truckGroup.position.set(0, lowH + 0.04, initTruckZ);
 
-    const hvxCanvas = makeCanvas(384, 192);
+    const hvxCanvas = makeCanvas(256, 128);
     const hvxTex = createCanvasTexture(hvxCanvas);
-    const hvxFaceMat = new THREE.MeshStandardMaterial({
+    const hvxFaceMat = new THREE.MeshLambertMaterial({
       map: hvxTex,
-      roughness: 0.44,
-      metalness: 0.25,
       emissive: new THREE.Color(0x000000),
-      emissiveMap: hvxTex,
       emissiveIntensity: 0
     });
     const hvxFace = new THREE.Mesh(
@@ -3583,13 +3517,14 @@
       ]
     };
 
-    // 3. 合并前门 3D UV 浮雕网格 (1 DC + 1 张 768x900 贴图渲染上部低压门 + 全部 3D 凸起仪表面 + 下部电缆室!)
-    const frontCanvas = makeCanvas(768, 900);
+    // 3. 合并前门 3D UV 浮雕网格 (桌面 768x900 锐利贴图，移动端 512x512 降带宽)
+    const compactFrontTex = isTouchOnlyMobileDevice() || window.innerWidth <= 900;
+    const frontCanvas = compactFrontTex ? makeCanvas(512, 512) : makeCanvas(768, 900);
     const frontTex = createCanvasTexture(frontCanvas);
     const cabFrontGeom = buildCabinetFrontReliefGeometry(seamW - 0.01, topH, lowH, midH, layout);
     const cabFront = new THREE.Mesh(
       cabFrontGeom,
-      new THREE.MeshStandardMaterial({ map: frontTex, roughness: 0.48, metalness: 0.12 })
+      new THREE.MeshLambertMaterial({ map: frontTex })
     );
     cabFront.position.set(0, 0, frontFaceZ);
     root.add(cabFront);
@@ -3789,11 +3724,11 @@
     const winW = doorW - sideStileW * 2;
     const crankDoorX = initialVis.hasTwoOfOneLock ? 0.381 : 0.443;
 
-    const midDoorCanvas = makeCanvas(768, 728);
+    const midDoorCanvas = makeCanvas(512, 512);
     const midDoorTex = createCanvasTexture(midDoorCanvas);
     const midDoorFace = new THREE.Mesh(
       assets.midDoorCutoutGeom,
-      new THREE.MeshStandardMaterial({ map: midDoorTex, roughness: 0.44, metalness: 0.2 })
+      new THREE.MeshLambertMaterial({ map: midDoorTex })
     );
     if (Math.abs(doorW - 0.886) > 0.001) {
       midDoorFace.scale.x = doorW / 0.886;
@@ -3892,13 +3827,13 @@
       groundWireGroup = new THREE.Group();
       const clampMesh = new THREE.Mesh(
         new THREE.BoxGeometry(0.16, 0.11, 0.044),
-        new THREE.MeshStandardMaterial({ color: 0xeab308, emissive: 0x3f2600, roughness: 0.4 })
+        new THREE.MeshLambertMaterial({ color: 0xeab308, emissive: 0x3f2600 })
       );
       clampMesh.position.set(0.2215, 0.2448, frontFaceZ + 0.026);
       groundWireGroup.add(clampMesh);
       const cableMesh = new THREE.Mesh(
         new THREE.CylinderGeometry(0.011, 0.011, 0.3, 8),
-        new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.5 })
+        new THREE.MeshLambertMaterial({ color: 0xd97706 })
       );
       cableMesh.position.set(0.2215, 0.1, frontFaceZ + 0.026);
       groundWireGroup.add(cableMesh);
@@ -4034,6 +3969,7 @@
       midDoorTex: midDoorTex,
       hvxCanvas: hvxCanvas,
       hvxTex: hvxTex,
+      hvxFace: hvxFace,
       hvxFaceMat: hvxFaceMat,
       doorPivot: doorPivot,
       truckGroup: truckGroup,
@@ -4233,7 +4169,20 @@
 
     if (rec.hvxFaceMat) {
       rec.hvxFaceMat.emissive.setHex(rec.mvLightOn ? 0xfff1cc : 0x000000);
-      rec.hvxFaceMat.emissiveIntensity = rec.mvLightOn ? 0.42 : 0;
+      rec.hvxFaceMat.emissiveIntensity = rec.mvLightOn ? 0.22 : 0;
+    }
+
+    if (rec.hvxFace && sceneApp.initialized) {
+      const doorOpenNow = rec.targetDoorAngle > 0.05 || rec.currentDoorAngle > 0.05;
+      if (doorOpenNow && !rec.hvxFace.visible) {
+        updateHvxFaceCulling(true);
+      } else if (!doorOpenNow && rec.hvxFace.visible) {
+        const dx = rec.placement.position.x - sceneApp.playerPos.x;
+        const dz = rec.placement.position.z - sceneApp.playerPos.z;
+        if (dx * dx + dz * dz > HVX_CULL_DIST_SQ) {
+          updateHvxFaceCulling(true);
+        }
+      }
     }
 
     if (rec.keyMeshGroup) {
@@ -4444,12 +4393,21 @@
     try {
       renderer = new THREE.WebGLRenderer({
         antialias: true,
-        powerPreference: "high-performance"
+        powerPreference: "high-performance",
+        alpha: false,
+        depth: true,
+        stencil: false
       });
     } catch (err) {
       showWebglFallback("浏览器 WebGL 上下文创建失败，您可继续使用 2D 一次系统图视图完成全部操作票演练。");
       return false;
     }
+
+    const hwMaxAniso =
+      renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === "function"
+        ? renderer.capabilities.getMaxAnisotropy()
+        : 1;
+    sceneApp.maxAnisotropy = Math.max(1, Math.min(4, hwMaxAniso || 1));
 
     const rect = dom.canvasHost.getBoundingClientRect();
     sceneApp.hostRect.left = rect.left;
@@ -4462,8 +4420,7 @@
     renderer.setPixelRatio(computeAdaptiveDpr(initW, initH));
     renderer.setSize(initW, initH, false);
     renderer.outputEncoding = THREE.sRGBEncoding;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMapping = THREE.NoToneMapping;
 
     dom.canvasHost.innerHTML = "";
     dom.canvasHost.appendChild(renderer.domElement);
@@ -4475,11 +4432,11 @@
     const camera = new THREE.PerspectiveCamera(62, initW / initH, 0.08, 70);
     camera.rotation.order = "YXZ";
 
-    // 精简高效工业照明 (activeLights <= 3: 1 Hemisphere + 1 Directional + 1 池化柜内暖光 PointLight)
-    const hemi = new THREE.HemisphereLight(0xf8fbff, 0x6b7582, 1.14);
+    // 精简高效工业照明 (配合 Lambert/Phong 与 NoToneMapping 保持白/绿/红通透对比度，activeLights <= 3)
+    const hemi = new THREE.HemisphereLight(0xf8fbff, 0x7b8591, 0.98);
     scene.add(hemi);
 
-    const dir1 = new THREE.DirectionalLight(0xffffff, 0.66);
+    const dir1 = new THREE.DirectionalLight(0xffffff, 0.42);
     dir1.position.set(4, 10, 6);
     scene.add(dir1);
 
@@ -4545,6 +4502,8 @@
     dynInst.flush(scene);
     sceneApp.proxyRoot.updateMatrixWorld(true);
     updatePooledMvPointLight();
+    updateHvxFaceCulling(true);
+    auditSceneMaterials(scene);
 
     // 自适应容器缩放与滚动缓存监听 (彻底消除鼠标移动时的同步回流)
     if (typeof ResizeObserver !== "undefined") {
@@ -4563,6 +4522,105 @@
       syncSceneFromSnapshot(sceneApp.snapshot);
     }
     return true;
+  }
+
+  function auditSceneMaterials(scene) {
+    const counts = { standard: 0, lambert: 0, phong: 0, basic: 0 };
+    if (!scene || typeof scene.traverse !== "function") {
+      sceneApp.materialAudit = counts;
+      return counts;
+    }
+    const seen = new Set();
+    scene.traverse(function (obj) {
+      if (!obj || !obj.material) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        if (!m || seen.has(m)) continue;
+        seen.add(m);
+        if (m.isMeshStandardMaterial) counts.standard += 1;
+        else if (m.isMeshLambertMaterial) counts.lambert += 1;
+        else if (m.isMeshPhongMaterial) counts.phong += 1;
+        else if (m.isMeshBasicMaterial) counts.basic += 1;
+      }
+    });
+    sceneApp.materialAudit = counts;
+    return counts;
+  }
+
+  function updateHvxFaceCulling(force) {
+    const px = sceneApp.playerPos.x;
+    const pz = sceneApp.playerPos.z;
+    if (!force) {
+      const mdx = px - sceneApp.lastHvxCullPos.x;
+      const mdz = pz - sceneApp.lastHvxCullPos.z;
+      if (mdx * mdx + mdz * mdz < HVX_CULL_MOVE_THRESHOLD_SQ) {
+        return;
+      }
+    }
+    sceneApp.lastHvxCullPos.x = px;
+    sceneApp.lastHvxCullPos.z = pz;
+
+    const ids = sceneApp.cabinetIdList;
+    let visCount = 0;
+    for (let i = 0; i < ids.length; i++) {
+      const rec = sceneApp.cabinetRecords[ids[i]];
+      if (!rec || !rec.hvxFace) continue;
+      const doorOpen = rec.targetDoorAngle > 0.05 || rec.currentDoorAngle > 0.05;
+      const dx = rec.placement.position.x - px;
+      const dz = rec.placement.position.z - pz;
+      const show = doorOpen || dx * dx + dz * dz <= HVX_CULL_DIST_SQ;
+      rec.hvxFace.visible = show;
+      if (show) visCount += 1;
+    }
+    sceneApp.visibleHvxCount = visCount;
+  }
+
+  function setMouseSensitivity(val, skipPersist) {
+    let preset = "medium";
+    let scale = 1.0;
+    if (typeof val === "string" && Object.prototype.hasOwnProperty.call(MOUSE_SENS_PRESETS, val)) {
+      preset = val;
+      scale = MOUSE_SENS_PRESETS[val];
+    } else {
+      const num = Number(val);
+      if (Number.isFinite(num) && num > 0) {
+        scale = Number(clamp(num, 0.4, 2.5).toFixed(2));
+        if (Math.abs(scale - 0.7) < 0.05) preset = "low";
+        else if (Math.abs(scale - 1.45) < 0.05) preset = "high";
+        else if (Math.abs(scale - 1.0) < 0.05) preset = "medium";
+        else preset = scale < 0.85 ? "low" : scale > 1.22 ? "high" : "medium";
+      }
+    }
+    sceneApp.mouseSensPreset = preset;
+    sceneApp.mouseSensScale = scale;
+
+    const dom = getDom();
+    if (dom.mouseSensSelect && dom.mouseSensSelect.value !== preset) {
+      dom.mouseSensSelect.value = preset;
+    }
+    if (!skipPersist) {
+      try {
+        window.localStorage.setItem(MOUSE_SENS_STORAGE_KEY, preset);
+      } catch (err) {
+        // ignore storage restrictions
+      }
+    }
+    return scale;
+  }
+
+  function loadMouseSensitivity() {
+    let saved = null;
+    try {
+      saved = window.localStorage.getItem(MOUSE_SENS_STORAGE_KEY);
+    } catch (err) {
+      saved = null;
+    }
+    if (saved) {
+      setMouseSensitivity(saved, true);
+    } else {
+      setMouseSensitivity("medium", true);
+    }
   }
 
   function isTouchOnlyMobileDevice() {
@@ -4617,7 +4675,7 @@
     const speed = Math.hypot(sceneApp.velX, sceneApp.velZ);
     const bob =
       !REDUCED_MOTION && speed > 0.35
-        ? Math.sin(sceneApp.walkBobPhase) * 0.016 * clamp(speed / PLAYER_WALK_SPEED, 0, 1.2)
+        ? Math.sin(sceneApp.walkBobPhase) * 0.004 * clamp(speed / PLAYER_WALK_SPEED, 0, 1.2)
         : 0;
     sceneApp.camera.position.set(
       sceneApp.playerPos.x,
@@ -5741,6 +5799,9 @@
       sceneApp.wheelImpulse = 0;
       sceneApp.glide = null;
       syncCameraTransform();
+      if (sceneApp.initialized) {
+        updateHvxFaceCulling(true);
+      }
       return;
     }
 
@@ -6335,14 +6396,23 @@
       sceneApp.dragMovedDist += Math.hypot(dx, dy);
 
       const isTouch = sceneApp.lookPointerType === "touch";
-      const yawSens = isTouch ? 0.0044 : DRAG_LOOK_SENSITIVITY;
-      const pitchSens = isTouch ? 0.0038 : DRAG_LOOK_SENSITIVITY;
-      sceneApp.targetYawRad = normalizeAngle(sceneApp.targetYawRad - dx * yawSens);
-      sceneApp.targetPitchRad = clamp(
-        sceneApp.targetPitchRad - dy * pitchSens,
-        MIN_PITCH,
-        MAX_PITCH
-      );
+      if (isTouch) {
+        sceneApp.targetYawRad = normalizeAngle(sceneApp.targetYawRad - dx * 0.0044);
+        sceneApp.targetPitchRad = clamp(
+          sceneApp.targetPitchRad - dy * 0.0038,
+          MIN_PITCH,
+          MAX_PITCH
+        );
+      } else {
+        const sens = DRAG_LOOK_SENSITIVITY * sceneApp.mouseSensScale;
+        const nextYaw = normalizeAngle(sceneApp.yawRad - dx * sens);
+        const nextPitch = clamp(sceneApp.pitchRad - dy * sens, MIN_PITCH, MAX_PITCH);
+        sceneApp.yawRad = nextYaw;
+        sceneApp.pitchRad = nextPitch;
+        sceneApp.targetYawRad = nextYaw;
+        sceneApp.targetPitchRad = nextPitch;
+        syncCameraTransform();
+      }
     }
 
     function endLookDrag(clientX, clientY, allowClick) {
@@ -6463,17 +6533,22 @@
       if (!sceneApp.running) return;
       if (sceneApp.pointerLocked) {
         sceneApp.glide = null;
-        // 钳制 Chrome/Windows Pointer Lock 偶发尖峰跳变，确保 FPS 自由视角顺滑跟手
-        const mx = clamp(e.movementX || 0, -POINTER_LOCK_SPIKE_CLAMP, POINTER_LOCK_SPIKE_CLAMP);
-        const my = clamp(e.movementY || 0, -POINTER_LOCK_SPIKE_CLAMP, POINTER_LOCK_SPIKE_CLAMP);
-        sceneApp.targetYawRad = normalizeAngle(
-          sceneApp.targetYawRad - mx * POINTER_LOCK_SENSITIVITY
-        );
-        sceneApp.targetPitchRad = clamp(
-          sceneApp.targetPitchRad - my * POINTER_LOCK_SENSITIVITY,
-          MIN_PITCH,
-          MAX_PITCH
-        );
+        const rawMx = e.movementX || 0;
+        const rawMy = e.movementY || 0;
+        // 直接丢弃 >500px 的 Windows OS 指针瞬移毛刺，不再用 65px 截断正常快速转身
+        if (Math.abs(rawMx) > POINTER_LOCK_GLITCH_DROP || Math.abs(rawMy) > POINTER_LOCK_GLITCH_DROP) {
+          return;
+        }
+        const mx = clamp(rawMx, -POINTER_LOCK_SPIKE_CLAMP, POINTER_LOCK_SPIKE_CLAMP);
+        const my = clamp(rawMy, -POINTER_LOCK_SPIKE_CLAMP, POINTER_LOCK_SPIKE_CLAMP);
+        const sens = POINTER_LOCK_SENSITIVITY * sceneApp.mouseSensScale;
+        const nextYaw = normalizeAngle(sceneApp.yawRad - mx * sens);
+        const nextPitch = clamp(sceneApp.pitchRad - my * sens, MIN_PITCH, MAX_PITCH);
+        sceneApp.yawRad = nextYaw;
+        sceneApp.pitchRad = nextPitch;
+        sceneApp.targetYawRad = nextYaw;
+        sceneApp.targetPitchRad = nextPitch;
+        syncCameraTransform();
         return;
       }
 
@@ -6606,6 +6681,7 @@
 
   function stopRenderLoop() {
     sceneApp.running = false;
+    sceneApp.perf.lastRafTs = 0;
     if (sceneApp.rafId !== null) {
       cancelAnimationFrame(sceneApp.rafId);
       sceneApp.rafId = null;
@@ -6641,8 +6717,21 @@
 
     if (document.hidden) {
       sceneApp.lastTimeMs = nowMs;
+      sceneApp.perf.lastRafTs = 0;
       return;
     }
+
+    if (sceneApp.perf.lastRafTs > 0) {
+      const rafDelta = nowMs - sceneApp.perf.lastRafTs;
+      if (rafDelta > 0 && rafDelta < 500) {
+        sceneApp.perf.rafSamples[sceneApp.perf.rafSampleIdx] = rafDelta;
+        sceneApp.perf.rafSampleIdx = (sceneApp.perf.rafSampleIdx + 1) % sceneApp.perf.rafSamples.length;
+        if (sceneApp.perf.rafSampleCount < sceneApp.perf.rafSamples.length) {
+          sceneApp.perf.rafSampleCount += 1;
+        }
+      }
+    }
+    sceneApp.perf.lastRafTs = nowMs;
 
     const frameStartMs = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - sceneApp.lastTimeMs) / 1000));
@@ -6698,10 +6787,20 @@
         sceneApp.yawVel = 0;
       }
 
-      // 响应极快且无锯齿抖动的鼠标视角微平滑 (1 - exp(-36*dt))
-      const lookAlpha = REDUCED_MOTION ? 1 : 1 - Math.exp(-36 * dt);
-      sceneApp.yawRad = lerpAngle(sceneApp.yawRad, sceneApp.targetYawRad, lookAlpha);
-      sceneApp.pitchRad += (sceneApp.targetPitchRad - sceneApp.pitchRad) * lookAlpha;
+      // 仅对键盘方向键转向与手机触控拖拽执行平滑插值；桌面鼠标与 Pointer Lock 已 1:1 零滞后直出
+      const lookAlpha = REDUCED_MOTION ? 1 : 1 - Math.exp(-32 * dt);
+      if (sceneApp.yawRad !== sceneApp.targetYawRad) {
+        sceneApp.yawRad = lerpAngle(sceneApp.yawRad, sceneApp.targetYawRad, lookAlpha);
+        if (Math.abs(normalizeAngle(sceneApp.targetYawRad - sceneApp.yawRad)) < 0.0001) {
+          sceneApp.yawRad = sceneApp.targetYawRad;
+        }
+      }
+      if (sceneApp.pitchRad !== sceneApp.targetPitchRad) {
+        sceneApp.pitchRad += (sceneApp.targetPitchRad - sceneApp.pitchRad) * lookAlpha;
+        if (Math.abs(sceneApp.targetPitchRad - sceneApp.pitchRad) < 0.0001) {
+          sceneApp.pitchRad = sceneApp.targetPitchRad;
+        }
+      }
 
       let keyF = 0;
       let keyR = 0;
@@ -6787,7 +6886,11 @@
         }
       }
 
-      const velLerp = REDUCED_MOTION ? 1 : 1 - Math.exp(-13 * dt);
+      // 分离起停阻尼：起步干脆 (24)、松键急停 (32)，消除踩冰拖尾感
+      const targetSpeedSq = targetVx * targetVx + targetVz * targetVz;
+      const curSpeedSq = sceneApp.velX * sceneApp.velX + sceneApp.velZ * sceneApp.velZ;
+      const velRate = targetSpeedSq < 0.0004 || targetSpeedSq < curSpeedSq ? 32 : 24;
+      const velLerp = REDUCED_MOTION ? 1 : 1 - Math.exp(-velRate * dt);
       sceneApp.velX += (targetVx - sceneApp.velX) * velLerp;
       sceneApp.velZ += (targetVz - sceneApp.velZ) * velLerp;
 
@@ -6917,8 +7020,11 @@
     const playerMoved =
       Math.abs(sceneApp.playerPos.x - prevPlayerX) > 0.001 ||
       Math.abs(sceneApp.playerPos.z - prevPlayerZ) > 0.001;
-    if (playerMoved && sceneApp.activeLightCount > 2) {
-      updatePooledMvPointLight();
+    if (playerMoved) {
+      updateHvxFaceCulling(false);
+      if (sceneApp.activeLightCount > 2) {
+        updatePooledMvPointLight();
+      }
     }
 
     // 4. 操作票目标信标柔和呼吸动画 + 仅在正在报警的柜体顶部红罩高频闪烁驱动 (零灯光、仅更新报警柜实例)
@@ -7160,13 +7266,37 @@
       return true;
     }
     try {
-      const p = dom.canvasHost.requestPointerLock();
+      let p;
+      try {
+        p = dom.canvasHost.requestPointerLock({ unadjustedMovement: true });
+      } catch (optErr) {
+        p = dom.canvasHost.requestPointerLock();
+      }
       if (p && typeof p.then === "function") {
         p.then(function () {
           sceneApp.pendingFullscreenPointerLock = false;
           syncPointerLockUi();
-        }).catch(function () {
-          if (isInFullscreen3d() && !sceneApp.pointerLocked) {
+        }).catch(function (err) {
+          if (err && (err.name === "NotSupportedError" || err.name === "TypeError")) {
+            try {
+              const p2 = dom.canvasHost.requestPointerLock();
+              if (p2 && typeof p2.then === "function") {
+                p2.then(function () {
+                  sceneApp.pendingFullscreenPointerLock = false;
+                  syncPointerLockUi();
+                }).catch(function () {
+                  if (isInFullscreen3d() && !syncPointerLockState()) {
+                    sceneApp.pendingFullscreenPointerLock = true;
+                  }
+                  syncPointerLockUi();
+                });
+              }
+              return;
+            } catch (fallbackErr) {
+              // ignore and fall through
+            }
+          }
+          if (isInFullscreen3d() && !syncPointerLockState()) {
             sceneApp.pendingFullscreenPointerLock = true;
           }
           syncPointerLockUi();
@@ -7641,6 +7771,16 @@
       });
     }
 
+    // 3D 鼠标视角灵敏度持久化下拉调节
+    if (dom.mouseSensSelect) {
+      dom.mouseSensSelect.value = sceneApp.mouseSensPreset;
+      dom.mouseSensSelect.addEventListener("change", function () {
+        setMouseSensitivity(dom.mouseSensSelect.value);
+        dom.mouseSensSelect.blur();
+        focusCanvasHost();
+      });
+    }
+
     // 移动端左下角 360° 虚拟摇杆 (独立多指跟踪，与右侧视角拖拽完全隔离)
     if (dom.joystickZone && dom.joystickBase && dom.joystickKnob) {
       const zone = dom.joystickZone;
@@ -7931,6 +8071,7 @@
 
   function bootstrap() {
     if (!window.ALAppBridge || !window.ALRoomLogic) return;
+    loadMouseSensitivity();
     bindGlobalUiEvents();
 
     window.ALAppBridge.onSync(function (snapshot) {
@@ -7982,6 +8123,9 @@
       sceneApp.glide = null;
       cancelFloorWalk();
       syncCameraTransform();
+      if (sceneApp.initialized) {
+        updateHvxFaceCulling(true);
+      }
       if (sceneApp.blueprint.open) {
         refreshHandheldBlueprint(false);
       }
@@ -7991,6 +8135,12 @@
     },
     teleportToCabinet: function (cabId) {
       return teleportToCabinet(cabId);
+    },
+    setMouseSensitivity: function (val) {
+      return setMouseSensitivity(val);
+    },
+    getMouseSensitivity: function () {
+      return sceneApp.mouseSensScale;
     },
     getPerfStats: function () {
       const info = sceneApp.renderer ? sceneApp.renderer.info : null;
@@ -8010,6 +8160,22 @@
         vals.sort(function (a, b) { return a - b; });
         p95Ms = vals[Math.min(count - 1, Math.floor(count * 0.95))];
       }
+      const rafCount = sceneApp.perf.rafSampleCount;
+      let avgRafMs = 0;
+      let p95RafMs = 0;
+      if (rafCount > 0) {
+        const rvals = [];
+        let rsum = 0;
+        for (let i = 0; i < rafCount; i++) {
+          const rv = sceneApp.perf.rafSamples[i];
+          rvals.push(rv);
+          rsum += rv;
+        }
+        avgRafMs = rsum / rafCount;
+        rvals.sort(function (a, b) { return a - b; });
+        p95RafMs = rvals[Math.min(rafCount - 1, Math.floor(rafCount * 0.95))];
+      }
+      const realFps = avgRafMs > 0 ? Number((1000 / avgRafMs).toFixed(1)) : 0;
       return {
         drawCalls: info && info.render ? info.render.calls : 0,
         triangles: info && info.render ? info.render.triangles : 0,
@@ -8021,6 +8187,17 @@
         lastFrameMs: Number(sceneApp.perf.lastFrameMs.toFixed(2)),
         avgFrameMs: Number(avgMs.toFixed(2)),
         p95FrameMs: Number(p95Ms.toFixed(2)),
+        realFps: realFps,
+        avgRafMs: Number(avgRafMs.toFixed(2)),
+        p95RafMs: Number(p95RafMs.toFixed(2)),
+        materialTier: "lambert-phong",
+        standardMaterialCount: sceneApp.materialAudit.standard,
+        lambertMaterialCount: sceneApp.materialAudit.lambert,
+        phongMaterialCount: sceneApp.materialAudit.phong,
+        anisotropy: sceneApp.maxAnisotropy,
+        mouseSensitivity: sceneApp.mouseSensScale,
+        mouseSensitivityPreset: sceneApp.mouseSensPreset,
+        visibleHvxCount: sceneApp.visibleHvxCount,
         lastFlipSetupMs: Number(sceneApp.perf.lastFlipSetupMs.toFixed(2)),
         textureRedraws: sceneApp.perf.textureRedraws,
         pointerLocked: syncPointerLockState(),

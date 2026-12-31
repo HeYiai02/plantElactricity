@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261231r18">
-  <link rel="stylesheet" href="css/room-3d.css?v=20261231r18">
+  <link rel="stylesheet" href="css/styles.css?v=20261231r19">
+  <link rel="stylesheet" href="css/room-3d.css?v=20261231r19">
 </head>
 <body>
   <header class="site-header">
@@ -182,6 +182,11 @@
               <button type="button" class="icon-btn" id="room-ticket-btn" aria-pressed="false" title="第一视角手持倒闸操作票并逐项核对打勾 (按 O 举起/放下)">手持操作票 (O)</button>
               <button type="button" class="icon-btn" id="room-fullscreen-btn" aria-pressed="false" title="全屏沉浸浏览配电间（默认开启自由视角）">全屏</button>
               <button type="button" class="icon-btn" id="room-reset-view-btn" title="回到配电间入口观察位">重置位置</button>
+              <select id="room-mouse-sens-select" class="control-select room-sens-select" aria-label="三维鼠标视角灵敏度" title="调节第一视角鼠标转向灵敏度">
+                <option value="low">灵敏度: 低</option>
+                <option value="medium" selected>灵敏度: 中</option>
+                <option value="high">灵敏度: 高</option>
+              </select>
             </div>
             <div class="room-toolbar-hint">
               WASD / ↑↓ 行走 · ←→/鼠标 转向 · T/Q 图纸收放/缩放 · O/E 操作票收放/缩放 · 对准报警柜按 R 或点 [R] 键复位
@@ -507,15 +512,15 @@
     </div>
   </div>
 
-  <script defer src="js/topology-data.js?v=20261231r18"></script>
-  <script defer src="js/power-engine.js?v=20261231r18"></script>
-  <script defer src="js/scenarios.js?v=20261231r18"></script>
-  <script defer src="js/plant-store.js?v=20261231r18"></script>
-  <script defer src="js/game-engine.js?v=20261231r18"></script>
-  <script defer src="js/diagram-renderer.js?v=20261231r18"></script>
-  <script defer src="js/room-logic.js?v=20261231r18"></script>
-  <script defer src="js/app.js?v=20261231r18"></script>
-  <script defer src="js/vendor/three.min.js?v=20261231r18"></script>
-  <script defer src="js/room-3d.js?v=20261231r18"></script>
+  <script defer src="js/topology-data.js?v=20261231r19"></script>
+  <script defer src="js/power-engine.js?v=20261231r19"></script>
+  <script defer src="js/scenarios.js?v=20261231r19"></script>
+  <script defer src="js/plant-store.js?v=20261231r19"></script>
+  <script defer src="js/game-engine.js?v=20261231r19"></script>
+  <script defer src="js/diagram-renderer.js?v=20261231r19"></script>
+  <script defer src="js/room-logic.js?v=20261231r19"></script>
+  <script defer src="js/app.js?v=20261231r19"></script>
+  <script defer src="js/vendor/three.min.js?v=20261231r19"></script>
+  <script defer src="js/room-3d.js?v=20261231r19"></script>
 </body>
 </html>
