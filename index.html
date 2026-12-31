@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261231r17">
-  <link rel="stylesheet" href="css/room-3d.css?v=20261231r17">
+  <link rel="stylesheet" href="css/styles.css?v=20261231r18">
+  <link rel="stylesheet" href="css/room-3d.css?v=20261231r18">
 </head>
 <body>
   <header class="site-header">
@@ -48,7 +48,7 @@
             <input type="radio" name="sim-mode" id="mode-sandbox" value="sandbox">
             <label for="mode-sandbox">自由倒闸沙盒</label>
             <input type="radio" name="sim-mode" id="mode-game" value="game">
-            <label for="mode-game">突发事件游戏模式</label>
+            <label for="mode-game">突发事件模拟</label>
           </div>
 
           <div class="preset-select-wrap" id="sandbox-preset-wrap" hidden>
@@ -85,7 +85,7 @@
               <div class="live-status-actions">
                 <button type="button" class="icon-btn" id="live-refresh-btn">刷新同步</button>
                 <button type="button" class="icon-btn is-primary-tool" id="live-edit-toggle-btn">修改状态</button>
-                <button type="button" class="icon-btn is-game-launch" id="live-launch-game-btn">以此实况开局游戏</button>
+                <button type="button" class="icon-btn is-game-launch" id="live-launch-game-btn">以此实况启动模拟</button>
               </div>
             </div>
             <div class="live-edit-bar" id="live-edit-bar" hidden>
@@ -107,7 +107,7 @@
             </div>
           </div>
 
-          <div class="game-hud-bar" id="game-hud-bar" hidden aria-label="突发事件游戏模式任务调度栏">
+          <div class="game-hud-bar" id="game-hud-bar" hidden aria-label="突发事件模拟任务调度栏">
             <div class="game-hud-top">
               <div class="game-hud-event">
                 <span class="game-round-badge" id="game-round-badge">第 1 关</span>
@@ -250,12 +250,15 @@
               <div class="room-aim-prompt" id="room-aim-prompt" hidden></div>
 
               <div class="room-top-left-overlay">
-                <button type="button" class="room-mobile-bp-btn" id="room-mobile-bp-btn" aria-pressed="false" aria-label="举起或放下手持实时图纸" title="举起/放下手持实时图纸 (T)">图纸</button>
-                <button type="button" class="room-mobile-bp-btn room-mobile-ticket-btn" id="room-mobile-ticket-btn" aria-pressed="false" aria-label="举起或放下手持倒闸操作票" title="举起/放下手持倒闸操作票 (O)">操作票</button>
+                <button type="button" class="room-mobile-bp-btn" id="room-mobile-bp-btn" aria-pressed="false" aria-label="举起或放下手持实时图纸" title="举起/放下手持实时图纸 (T)">图纸<span class="room-kb-hint"> (T)</span></button>
+                <button type="button" class="room-mobile-bp-btn room-mobile-ticket-btn" id="room-mobile-ticket-btn" aria-pressed="false" aria-label="举起或放下手持倒闸操作票" title="举起/放下手持倒闸操作票 (O)">操作票<span class="room-kb-hint"> (O)</span></button>
               </div>
 
               <div class="room-top-right-overlay">
-                <button type="button" class="room-exit-fs-btn" id="room-exit-fs-btn" hidden aria-label="退出全屏" title="退出全屏沉浸视图">× 退出全屏</button>
+                <div class="room-top-right-row">
+                  <button type="button" class="room-fs-lock-btn" id="room-fs-lock-btn" hidden aria-pressed="false" aria-label="切换第一视角自由环视鼠标锁定" title="切换自由视角鼠标锁定 (M)">开启自由视角 (M)</button>
+                  <button type="button" class="room-exit-fs-btn" id="room-exit-fs-btn" hidden aria-label="退出全屏" title="退出全屏沉浸视图">× 退出全屏</button>
+                </div>
                 <div class="room-hand-slot" id="room-hand-slot" hidden>
                   <span class="room-hand-title" id="room-hand-title">手持: 2选1措施锁钥匙</span>
                 </div>
@@ -407,9 +410,9 @@
             <button type="button" class="inline-reset-link" id="reset-scenario-btn">重置当前操作票初始状态</button>
           </div>
 
-          <!-- 1B. 突发事件游戏模式战绩与记录（仅游戏模式显示） -->
+          <!-- 1B. 突发事件模拟战绩与记录（仅突发事件模拟显示） -->
           <div class="sidebar-section" id="game-sidebar-panel" hidden>
-            <h2>突发事件处置战绩</h2>
+            <h2>突发事件模拟战绩</h2>
             <div class="game-stats-grid">
               <div class="game-stat-cell">
                 <span class="game-stat-label">历史最高分</span>
@@ -499,20 +502,20 @@
       <div class="game-res-actions">
         <button type="button" class="primary-btn" id="game-next-btn">继续下一事件</button>
         <button type="button" class="icon-btn game-res-sec-btn" id="game-replay-btn">重来本关</button>
-        <button type="button" class="icon-btn game-res-sec-btn" id="game-exit-btn">退出游戏模式</button>
+        <button type="button" class="icon-btn game-res-sec-btn" id="game-exit-btn">退出突发事件模拟</button>
       </div>
     </div>
   </div>
 
-  <script defer src="js/topology-data.js?v=20261231r17"></script>
-  <script defer src="js/power-engine.js?v=20261231r17"></script>
-  <script defer src="js/scenarios.js?v=20261231r17"></script>
-  <script defer src="js/plant-store.js?v=20261231r17"></script>
-  <script defer src="js/game-engine.js?v=20261231r17"></script>
-  <script defer src="js/diagram-renderer.js?v=20261231r17"></script>
-  <script defer src="js/room-logic.js?v=20261231r17"></script>
-  <script defer src="js/app.js?v=20261231r17"></script>
-  <script defer src="js/vendor/three.min.js?v=20261231r17"></script>
-  <script defer src="js/room-3d.js?v=20261231r17"></script>
+  <script defer src="js/topology-data.js?v=20261231r18"></script>
+  <script defer src="js/power-engine.js?v=20261231r18"></script>
+  <script defer src="js/scenarios.js?v=20261231r18"></script>
+  <script defer src="js/plant-store.js?v=20261231r18"></script>
+  <script defer src="js/game-engine.js?v=20261231r18"></script>
+  <script defer src="js/diagram-renderer.js?v=20261231r18"></script>
+  <script defer src="js/room-logic.js?v=20261231r18"></script>
+  <script defer src="js/app.js?v=20261231r18"></script>
+  <script defer src="js/vendor/three.min.js?v=20261231r18"></script>
+  <script defer src="js/room-3d.js?v=20261231r18"></script>
 </body>
 </html>

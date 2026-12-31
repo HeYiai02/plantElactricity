@@ -2778,6 +2778,8 @@
     expanded: false,
     wasFullscreenActive: false,
     relockPointerAfterZoom: false,
+    pendingFullscreenPointerLock: false,
+    fsLockRetryTimer: null,
     hostRect: { left: 0, top: 0, width: 0, height: 0 },
     hasPointerMoveEvent: false,
 
@@ -2888,6 +2890,7 @@
       fallbackMsg: document.getElementById("room-3d-fallback-msg"),
       fallbackBtn: document.getElementById("room-fallback-2d-btn"),
       fullscreenBtn: document.getElementById("room-fullscreen-btn"),
+      fsLockBtn: document.getElementById("room-fs-lock-btn"),
       exitFsBtn: document.getElementById("room-exit-fs-btn"),
       blueprintBtn: document.getElementById("room-blueprint-btn"),
       mobileBpBtn: document.getElementById("room-mobile-bp-btn"),
@@ -4562,16 +4565,17 @@
     return true;
   }
 
-  function isCoarsePointerDevice() {
-    return Boolean(
-      (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
-        (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0 && window.innerWidth <= 920)
-    );
+  function isTouchOnlyMobileDevice() {
+    const coarse = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+    if (!coarse) return false;
+    const anyFine = Boolean(window.matchMedia && window.matchMedia("(any-pointer: fine)").matches);
+    if (!anyFine) return true;
+    return window.innerWidth <= 920;
   }
 
   function computeAdaptiveDpr(w, h) {
     const nativeDpr = window.devicePixelRatio || 1;
-    const isCoarseMobile = isCoarsePointerDevice() || window.innerWidth <= 900;
+    const isCoarseMobile = isTouchOnlyMobileDevice() || window.innerWidth <= 900;
     const baseCap = isCoarseMobile ? 1.25 : 1.5;
     const maxPixels = 2200000;
     const area = Math.max(1, w * h);
@@ -4759,7 +4763,7 @@
       }
     }
 
-    // 3. 同步极简覆盖提示、3D 游戏任务条、当前面对报警柜局部提示卡、手持实时图纸与操作票
+    // 3. 同步极简覆盖提示、3D 突发事件模拟任务条、当前面对报警柜局部提示卡、手持实时图纸与操作票
     renderMinimalOverlay(snapshot);
     syncRoomGameHud(snapshot);
     syncLocalAlarmHud();
@@ -6390,6 +6394,19 @@
         return;
       }
 
+      // 若全屏默认锁定因浏览器冷却/策略延迟生效，首次点击 3D 画布即无缝锁定自由视角
+      if (
+        isMouse &&
+        e.button === 0 &&
+        sceneApp.pendingFullscreenPointerLock &&
+        isInFullscreen3d() &&
+        !sceneApp.blueprint.zoomed &&
+        sceneApp.ticket.mode !== "zoomed"
+      ) {
+        requestPointerLockSafe();
+        return;
+      }
+
       if (sceneApp.joystick.mode === "pointer" && e.pointerId === sceneApp.joystick.id) return;
       if (sceneApp.lookMode !== null) return;
 
@@ -6566,14 +6583,15 @@
     });
 
     document.addEventListener("pointerlockchange", function () {
-      const locked = document.pointerLockElement === host;
-      sceneApp.pointerLocked = locked;
-      const dom = getDom();
-      if (dom.pointerLockBtn) {
-        dom.pointerLockBtn.setAttribute("aria-pressed", locked ? "true" : "false");
-        dom.pointerLockBtn.classList.toggle("is-active", locked);
-        dom.pointerLockBtn.textContent = locked ? "退出自由视角 (Esc)" : "自由视角 (锁定)";
+      syncPointerLockUi();
+    });
+
+    document.addEventListener("pointerlockerror", function () {
+      syncPointerLockState();
+      if (isInFullscreen3d() && !isTouchOnlyMobileDevice() && !sceneApp.pointerLocked) {
+        sceneApp.pendingFullscreenPointerLock = true;
       }
+      syncPointerLockUi();
     });
   }
 
@@ -6597,6 +6615,11 @@
       sceneApp.blueprint.pendingRafId = null;
     }
     sceneApp.relockPointerAfterZoom = false;
+    sceneApp.pendingFullscreenPointerLock = false;
+    if (sceneApp.fsLockRetryTimer) {
+      clearTimeout(sceneApp.fsLockRetryTimer);
+      sceneApp.fsLockRetryTimer = null;
+    }
     sceneApp.keysDown = {};
     sceneApp.velX = 0;
     sceneApp.velZ = 0;
@@ -6652,6 +6675,12 @@
       let turnDir = 0;
       if (k.ArrowLeft) turnDir += 1;
       if (k.ArrowRight) turnDir -= 1;
+
+      const tickDom = getDom();
+      const livePl = Boolean(tickDom.canvasHost && document.pointerLockElement === tickDom.canvasHost);
+      if (livePl !== sceneApp.pointerLocked) {
+        syncPointerLockUi();
+      }
 
       if (sceneApp.pointerLocked) {
         const resModal = document.getElementById("game-result-modal");
@@ -7057,6 +7086,37 @@
     return null;
   }
 
+  function syncPointerLockState() {
+    const dom = getDom();
+    const locked = Boolean(dom.canvasHost && document.pointerLockElement === dom.canvasHost);
+    sceneApp.pointerLocked = locked;
+    if (locked) {
+      sceneApp.pendingFullscreenPointerLock = false;
+      if (sceneApp.fsLockRetryTimer) {
+        clearTimeout(sceneApp.fsLockRetryTimer);
+        sceneApp.fsLockRetryTimer = null;
+      }
+    }
+    return locked;
+  }
+
+  function syncPointerLockUi() {
+    const dom = getDom();
+    const locked = syncPointerLockState();
+    if (dom.pointerLockBtn) {
+      dom.pointerLockBtn.setAttribute("aria-pressed", locked ? "true" : "false");
+      dom.pointerLockBtn.classList.toggle("is-active", locked);
+      dom.pointerLockBtn.textContent = locked ? "退出自由视角 (Esc)" : "自由视角 (锁定)";
+    }
+    if (dom.fsLockBtn) {
+      const showFsLock = isInFullscreen3d() && !isTouchOnlyMobileDevice();
+      dom.fsLockBtn.hidden = !showFsLock;
+      dom.fsLockBtn.setAttribute("aria-pressed", locked ? "true" : "false");
+      dom.fsLockBtn.classList.toggle("is-active", locked);
+      dom.fsLockBtn.textContent = locked ? "自由视角: 开" : "开启自由视角 (M)";
+    }
+  }
+
   function syncFullscreenButtonUi() {
     const dom = getDom();
     const fsEl = getFullscreenElement();
@@ -7076,6 +7136,7 @@
     if (dom.exitFsBtn) {
       dom.exitFsBtn.hidden = !active;
     }
+    syncPointerLockUi();
     setTimeout(resizeRenderer, 40);
     setTimeout(resizeRenderer, 220);
   }
@@ -7088,21 +7149,50 @@
 
   function requestPointerLockSafe() {
     if (!sceneApp.snapshot || sceneApp.snapshot.viewMode !== "3d") return false;
-    if (isCoarsePointerDevice()) return false;
+    if (isTouchOnlyMobileDevice()) return false;
     if (sceneApp.blueprint.zoomed || sceneApp.ticket.mode === "zoomed") return false;
     const dom = getDom();
     if (dom.gameResultModal && !dom.gameResultModal.hidden) return false;
     if (!dom.canvasHost || typeof dom.canvasHost.requestPointerLock !== "function") return false;
-    if (document.pointerLockElement === dom.canvasHost) return true;
+    if (document.pointerLockElement === dom.canvasHost) {
+      sceneApp.pendingFullscreenPointerLock = false;
+      syncPointerLockUi();
+      return true;
+    }
     try {
       const p = dom.canvasHost.requestPointerLock();
-      if (p && typeof p.catch === "function") {
-        p.catch(function () {});
+      if (p && typeof p.then === "function") {
+        p.then(function () {
+          sceneApp.pendingFullscreenPointerLock = false;
+          syncPointerLockUi();
+        }).catch(function () {
+          if (isInFullscreen3d() && !sceneApp.pointerLocked) {
+            sceneApp.pendingFullscreenPointerLock = true;
+          }
+          syncPointerLockUi();
+        });
       }
       return true;
     } catch (err) {
+      if (isInFullscreen3d() && !sceneApp.pointerLocked) {
+        sceneApp.pendingFullscreenPointerLock = true;
+      }
+      syncPointerLockUi();
       return false;
     }
+  }
+
+  function scheduleFullscreenPointerLockRetry() {
+    if (!isInFullscreen3d() || isTouchOnlyMobileDevice() || sceneApp.pointerLocked) return;
+    if (!sceneApp.pendingFullscreenPointerLock) return;
+    requestPointerLockSafe();
+    if (sceneApp.fsLockRetryTimer) clearTimeout(sceneApp.fsLockRetryTimer);
+    sceneApp.fsLockRetryTimer = setTimeout(function () {
+      sceneApp.fsLockRetryTimer = null;
+      if (isInFullscreen3d() && !sceneApp.pointerLocked && sceneApp.pendingFullscreenPointerLock) {
+        requestPointerLockSafe();
+      }
+    }, 120);
   }
 
   function exitFullscreenMode() {
@@ -7112,6 +7202,11 @@
     sceneApp.expanded = false;
     sceneApp.wasFullscreenActive = false;
     sceneApp.relockPointerAfterZoom = false;
+    sceneApp.pendingFullscreenPointerLock = false;
+    if (sceneApp.fsLockRetryTimer) {
+      clearTimeout(sceneApp.fsLockRetryTimer);
+      sceneApp.fsLockRetryTimer = null;
+    }
     exitPointerLockIfActive();
     if (isNativeFs || fsEl) {
       try {
@@ -7139,27 +7234,39 @@
 
     sceneApp.expanded = true;
     sceneApp.wasFullscreenActive = true;
+    const wantLock = !isTouchOnlyMobileDevice();
+    sceneApp.pendingFullscreenPointerLock = wantLock;
     syncFullscreenButtonUi();
+
+    // 关键时序：在 Chromium 中 requestFullscreen() 会同步消耗瞬时用户手势激活，
+    // 必须在同一 click 同步栈内先调用 requestPointerLock()，紧接着再调用 requestFullscreen()，
+    // 才能单次点击同时进入全屏与自由视角！
+    if (wantLock) {
+      requestPointerLockSafe();
+    }
+
     try {
       const p = requestElementFullscreen(dom.roomStage);
       if (p && typeof p.then === "function") {
         p.then(function () {
           syncFullscreenButtonUi();
-          if (isInFullscreen3d()) {
-            requestPointerLockSafe();
+          if (wantLock && isInFullscreen3d() && !sceneApp.pointerLocked) {
+            scheduleFullscreenPointerLockRetry();
           }
         }).catch(function () {
           syncFullscreenButtonUi();
-          if (sceneApp.expanded) {
-            requestPointerLockSafe();
+          if (wantLock && sceneApp.expanded && !sceneApp.pointerLocked) {
+            scheduleFullscreenPointerLockRetry();
           }
         });
-      } else {
-        requestPointerLockSafe();
+      } else if (wantLock && !sceneApp.pointerLocked) {
+        scheduleFullscreenPointerLockRetry();
       }
     } catch (err) {
       syncFullscreenButtonUi();
-      requestPointerLockSafe();
+      if (wantLock && !sceneApp.pointerLocked) {
+        scheduleFullscreenPointerLockRetry();
+      }
     }
     focusCanvasHost();
     return true;
@@ -7184,6 +7291,30 @@
       dom.fullscreenBtn.addEventListener("click", function (e) {
         e.stopPropagation();
         toggleFullscreenMode();
+      });
+    }
+
+    if (dom.fsLockBtn) {
+      ["pointerdown", "mousedown", "touchstart", "touchend"].forEach(function (evName) {
+        dom.fsLockBtn.addEventListener(
+          evName,
+          function (e) {
+            e.stopPropagation();
+          },
+          { passive: true }
+        );
+      });
+      dom.fsLockBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (sceneApp.pointerLocked) {
+          sceneApp.relockPointerAfterZoom = false;
+          sceneApp.pendingFullscreenPointerLock = false;
+          exitPointerLockIfActive();
+        } else {
+          requestPointerLockSafe();
+        }
+        focusCanvasHost();
       });
     }
 
@@ -7446,10 +7577,15 @@
       sceneApp.wasFullscreenActive = isNativeFs || sceneApp.expanded;
       refreshHostRect();
       syncFullscreenButtonUi();
-      if (enteredFs) {
-        requestPointerLockSafe();
+      if (isNativeFs && !sceneApp.pointerLocked && (enteredFs || sceneApp.pendingFullscreenPointerLock)) {
+        scheduleFullscreenPointerLockRetry();
       } else if (exitedFs) {
         sceneApp.relockPointerAfterZoom = false;
+        sceneApp.pendingFullscreenPointerLock = false;
+        if (sceneApp.fsLockRetryTimer) {
+          clearTimeout(sceneApp.fsLockRetryTimer);
+          sceneApp.fsLockRetryTimer = null;
+        }
         exitPointerLockIfActive();
       }
     }
@@ -7887,7 +8023,7 @@
         p95FrameMs: Number(p95Ms.toFixed(2)),
         lastFlipSetupMs: Number(sceneApp.perf.lastFlipSetupMs.toFixed(2)),
         textureRedraws: sceneApp.perf.textureRedraws,
-        pointerLocked: Boolean(sceneApp.pointerLocked),
+        pointerLocked: syncPointerLockState(),
         fullscreenDefaultPointerLock: true
       };
     },

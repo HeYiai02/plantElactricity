@@ -144,7 +144,7 @@ body.room-3d-fs-lock {
   z-index: 10;
 }
 
-/* 3D 迷你突发事件任务条（仅 3D + 游戏模式显示，精简单行不遮挡柜面） */
+/* 3D 迷你突发事件任务条（仅 3D + 突发事件模拟显示，精简单行不遮挡柜面） */
 .room-game-hud {
   position: absolute;
   top: max(12px, env(safe-area-inset-top, 12px));
@@ -174,8 +174,8 @@ body.room-3d-fs-lock {
 .room-3d-stage.is-expanded .room-game-hud,
 .room-3d-stage:fullscreen .room-game-hud,
 .room-3d-stage:-webkit-full-screen .room-game-hud {
-  left: max(172px, calc(env(safe-area-inset-left, 12px) + 160px));
-  max-width: min(420px, calc(100% - 350px));
+  left: max(224px, calc(env(safe-area-inset-left, 12px) + 212px));
+  max-width: min(400px, calc(100% - 540px));
 }
 
 .room-game-round {
@@ -379,6 +379,12 @@ body.room-3d-fs-lock {
 .room-mobile-bp-btn.is-active {
   background-color: rgba(0, 90, 156, 0.94);
   border-color: #7dd3fc;
+}
+
+.room-kb-hint {
+  margin-left: 0.25em;
+  font-weight: 600;
+  opacity: 0.92;
 }
 
 .room-mobile-bp-btn:active {
@@ -1116,6 +1122,63 @@ body.room-3d-fs-lock {
   z-index: 25;
 }
 
+.room-top-right-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.room-fs-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0.48rem 0.92rem;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  line-height: 1.2;
+  color: #f8fafc;
+  background-color: rgba(15, 29, 46, 0.88);
+  border: 1.5px solid rgba(148, 163, 184, 0.72);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.room-fs-lock-btn[hidden] {
+  display: none !important;
+}
+
+.room-fs-lock-btn.is-active {
+  background-color: rgba(0, 90, 156, 0.94);
+  border-color: #7dd3fc;
+  color: #ffffff;
+}
+
+.room-fs-lock-btn:hover {
+  background-color: rgba(30, 41, 59, 0.96);
+  border-color: #38bdf8;
+}
+
+.room-fs-lock-btn.is-active:hover {
+  background-color: rgba(0, 70, 122, 0.98);
+}
+
+.room-fs-lock-btn:active {
+  transform: scale(0.97);
+}
+
+.room-fs-lock-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
 .room-exit-fs-btn {
   display: inline-flex;
   align-items: center;
@@ -1525,6 +1588,16 @@ body.room-3d-fs-lock {
   }
 }
 
+@media (max-width: 920px), (pointer: coarse) and (not (any-pointer: fine)) {
+  .room-kb-hint {
+    display: none;
+  }
+
+  .room-fs-lock-btn {
+    display: none !important;
+  }
+}
+
 @media (min-width: 640px) and (max-height: 500px) and (pointer: coarse),
        (min-width: 640px) and (max-height: 500px) and (max-width: 920px) {
   .room-hand-blueprint.is-half {
@@ -1582,6 +1655,7 @@ body.room-3d-fs-lock {
 
   .room-crosshair,
   .room-crosshair .crosshair-dot,
+  .room-fs-lock-btn,
   .room-exit-fs-btn,
   .room-mobile-bp-btn,
   .room-local-alarm-reset-btn,

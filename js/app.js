@@ -989,12 +989,12 @@
   }
 
   /**
-   * 突发事件游戏模式生命周期管理 (startGame / replayGameRound / nextGameRound / useGameHint / exitGameMode)
+   * 突发事件模拟生命周期管理 (startGame / replayGameRound / nextGameRound / useGameHint / exitGameMode)
    */
   function startGame(opts) {
     const ge = getGameEngine();
     if (!ge) {
-      setFeedback("突发事件游戏引擎尚未加载。", "error");
+      setFeedback("突发事件模拟引擎尚未加载。", "error");
       return buildSnapshot();
     }
     const options = opts || {};
@@ -1160,7 +1160,7 @@
 
   function useGameHint() {
     if (app.mode !== "game" || !app.game.round) {
-      return { ok: false, msg: "当前不在突发事件游戏模式。", snapshot: buildSnapshot() };
+      return { ok: false, msg: "当前不在突发事件模拟模式。", snapshot: buildSnapshot() };
     }
     const round = app.game.round;
     if (!round.hintUsed) {
@@ -3630,7 +3630,7 @@
   }
 
   /**
-   * 渲染「突发事件游戏模式」顶部任务条、3D 迷你 HUD、侧栏战绩面板与结算评分弹窗
+   * 渲染「突发事件模拟」顶部任务条、3D 迷你 HUD、侧栏战绩面板与结算评分弹窗
    */
   function renderGamePanels(simDerived) {
     const isGameActive = app.mode === "game" && app.viewMode !== "live";
@@ -4308,7 +4308,7 @@
         setFeedback(
           app.liveEditMode
             ? "实际运行状态校准编辑中：点击柜体修改状态后点击「保存状态」。"
-            : "当前展示保存的工厂实际运行状态（与仿真沙盒完全隔离）。点击「修改状态」可校准保存，或点击「以此实况开局游戏」。",
+            : "当前展示保存的工厂实际运行状态（与仿真沙盒完全隔离）。点击「修改状态」可校准保存，或点击「以此实况启动模拟」。",
           "info"
         );
       }
@@ -4445,7 +4445,7 @@
       });
     });
 
-    // 模式切换：引导模式 / 自由沙盒 / 突发事件游戏模式
+    // 模式切换：引导模式 / 自由沙盒 / 突发事件模拟
     document.querySelectorAll('input[name="sim-mode"]').forEach(function (radio) {
       radio.addEventListener("change", function () {
         if (!radio.checked) return;
@@ -4492,7 +4492,7 @@
       });
     }
 
-    // 突发事件游戏模式任务栏与结算评分弹窗按钮绑定
+    // 突发事件模拟任务栏与结算评分弹窗按钮绑定
     const gameHintBtn = document.getElementById("game-hint-btn");
     if (gameHintBtn) {
       gameHintBtn.addEventListener("click", function (e) {
