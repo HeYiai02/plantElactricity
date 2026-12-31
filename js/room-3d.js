@@ -533,7 +533,7 @@
     ctx.fillStyle = "#FFFFFF";
     ctx.font = "700 24px 'Noto Sans SC', 'Microsoft YaHei', sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("液空东莞 S19 配电室 10kV / 0.4kV 一次系统模拟接线挂图 (PIX-09504-SLD)", 512, 41);
+    ctx.fillText("10kV配电室 10kV / 0.4kV 一次系统模拟接线挂图 (PIX-09504-SLD)", 512, 41);
 
     // 三段 10kV 红母线
     ctx.strokeStyle = "#C92A2A";
@@ -1322,7 +1322,7 @@
       { lbl: "ON", on: true, col: "#22C55E" },
       { lbl: "RUN", on: Boolean(vis.busLive), col: "#22C55E" },
       { lbl: "TRIP", on: false, col: "#EF4444" },
-      { lbl: "ALM", on: false, col: "#F59E0B" }
+      { lbl: "ALM", on: Boolean(vis.alarmActive), col: "#EF4444" }
     ];
     topLeds.forEach(function (ld, idx) {
       const lx = 152 + idx * 38;
@@ -1391,10 +1391,11 @@
         ctx.fillStyle = "#CBD5E1";
         ctx.fillRect(stripX, ry, stripW, 1);
       }
-      const isActive = !isP343 && idx === alarms.length - 1;
-      ctx.fillStyle = isActive ? "#22C55E" : "#475569";
+      const isRun = !isP343 && idx === alarms.length - 1;
+      const isAlmRow = isP343 && idx === alarms.length - 1 && Boolean(vis.alarmActive);
+      ctx.fillStyle = isAlmRow ? "#EF4444" : isRun ? "#22C55E" : "#475569";
       ctx.fillRect(stripX + 4, ry + rowH * 0.3, 8, Math.max(4, rowH * 0.4));
-      ctx.fillStyle = "#0F172A";
+      ctx.fillStyle = isAlmRow ? "#B91C1C" : "#0F172A";
       ctx.font = "600 10px 'Noto Sans SC', sans-serif";
       ctx.textAlign = "left";
       ctx.fillText(txt, stripX + 16, ry + rowH * 0.74, stripW - 20);
@@ -1414,10 +1415,15 @@
     ctx.fillStyle = "#FFFFFF";
     ctx.fillText("I", 81, 234);
 
-    // 绿 Home & 蓝 R
+    // 绿 Home & 蓝 R (报警时红圈高亮提示按 [R] 就地复位)
     ctx.fillStyle = "#15803D";
     ctx.fillRect(114, 214, 32, 28);
-    ctx.fillStyle = "#2563EB";
+    if (vis.alarmActive) {
+      ctx.strokeStyle = "#EF4444";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(150, 210, 40, 36);
+    }
+    ctx.fillStyle = vis.alarmActive ? "#DC2626" : "#2563EB";
     ctx.fillRect(154, 214, 32, 28);
     ctx.fillStyle = "#FFFFFF";
     ctx.font = "700 13px 'IBM Plex Sans', sans-serif";
@@ -2204,6 +2210,34 @@
     ctx.font = "600 8px 'Noto Sans SC', sans-serif";
     ctx.fillText("资产管理", qx + 2, qy + 8);
 
+    // 非 P3 综保柜体 (PT/隔离/BH 切换柜) 上部右侧空位就地 [R] 报警复归实体按钮 (避开双模拟表与旋钮)
+    if (!layout.relay) {
+      const rx = toPx(0.195);
+      const ry = toPy(1.84);
+      if (vis.alarmActive) {
+        ctx.strokeStyle = "#DC2626";
+        ctx.lineWidth = 4;
+        ctx.strokeRect(rx - 26, ry - 20, 52, 40);
+      }
+      ctx.fillStyle = "#1E242B";
+      ctx.fillRect(rx - 20, ry - 15, 40, 30);
+      ctx.fillStyle = vis.alarmActive ? "#DC2626" : "#2563EB";
+      ctx.fillRect(rx - 15, ry - 11, 30, 22);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = "700 15px 'IBM Plex Sans', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("R", rx, ry + 5.5);
+
+      ctx.fillStyle = "#F4F5F6";
+      ctx.fillRect(rx - 32, ry + 18, 64, 17);
+      ctx.strokeStyle = vis.alarmActive ? "#DC2626" : "#334155";
+      ctx.lineWidth = 1.3;
+      ctx.strokeRect(rx - 32, ry + 18, 64, 17);
+      ctx.fillStyle = vis.alarmActive ? "#B91C1C" : "#0F172A";
+      ctx.font = "700 9.5px 'Noto Sans SC', sans-serif";
+      ctx.fillText("报警复归", rx, ry + 30, 60);
+    }
+
     // ===== 右侧暗红棕 #6E1B20 实景一次系统模拟线条 (置于 3D 发光信号灯箱背后!) =====
     const mx = toPx(layout.semaphores.x);
     const topBusY = toPy(2.14);
@@ -2726,6 +2760,10 @@
     hoverRing: null,
     walkDestMarker: null,
     floorHoverMarker: null,
+    alarmingCabIds: [],
+    localAlarmCabId: null,
+    localAlarmPointId: null,
+    lastAlarmFlashPhase: -1,
 
     snapshot: null,
     snapshotRev: 0,
@@ -2737,20 +2775,36 @@
     toastTimer: null,
     expanded: false,
 
-    // 第一视角手持实时一次图状态
+    // 第一视角手持实时一次图状态 (5 档缩放: 0=86%半举, 1=100%半举, 2=100%放大, 3=120%放大, 4=140%特写)
     blueprint: {
       open: false,
       zoomed: false,
+      zoomLevel: 1,
       playerCabId: null,
+      selectedMotorId: null,
       lastRenderSig: ""
     },
+
+    // 第一视角右手持纸质倒闸操作票状态 (5 档缩放: 0=86%半举, 1=100%半举, 2=100%放大, 3=120%放大, 4=140%特写)
+    ticket: {
+      mode: "hidden",
+      zoomLevel: 1,
+      lastRenderSig: "",
+      lastActiveStepIdx: -1,
+      scenariosPopulated: false,
+      hintTimer: null
+    },
+
+    // 最近交互或当前聚焦的手持板 ("blueprint" | "ticket" | null)
+    lastHandheld: null,
 
     // 性能统计与射线节流状态
     perf: {
       lastFrameMs: 0,
       textureRedraws: 0,
       lastRaycastMs: 0,
-      lastRaySig: ""
+      lastRaySig: "",
+      lastGameClockSyncMs: 0
     },
 
     // 第一视角状态与丝滑阻尼视角/惯性速度
@@ -2802,12 +2856,19 @@
     return {
       view2dRadio: document.getElementById("view-mode-2d"),
       view3dRadio: document.getElementById("view-mode-3d"),
+      viewLiveRadio: document.getElementById("view-mode-live"),
       toolbar2d: document.getElementById("toolbar-2d"),
       toolbar3d: document.getElementById("toolbar-3d"),
       diagramViewport: document.getElementById("diagram-viewport"),
       roomStage: document.getElementById("room-3d-stage"),
       canvasHost: document.getElementById("room-3d-canvas-host"),
       hudLayer: document.getElementById("room-hud-layer"),
+      roomGameHud: document.getElementById("room-game-hud"),
+      roomGameRound: document.getElementById("room-game-round"),
+      roomGameTitle: document.getElementById("room-game-title"),
+      roomGameProgress: document.getElementById("room-game-progress"),
+      roomGameTimer: document.getElementById("room-game-timer"),
+      gameResultModal: document.getElementById("game-result-modal"),
       fallback: document.getElementById("room-3d-fallback"),
       fallbackMsg: document.getElementById("room-3d-fallback-msg"),
       fallbackBtn: document.getElementById("room-fallback-2d-btn"),
@@ -2815,12 +2876,41 @@
       exitFsBtn: document.getElementById("room-exit-fs-btn"),
       blueprintBtn: document.getElementById("room-blueprint-btn"),
       mobileBpBtn: document.getElementById("room-mobile-bp-btn"),
+      ticketBtn: document.getElementById("room-ticket-btn"),
+      mobileTicketBtn: document.getElementById("room-mobile-ticket-btn"),
       handBlueprint: document.getElementById("room-hand-blueprint"),
+      handTicket: document.getElementById("room-hand-ticket"),
+      tkNo: document.getElementById("room-tk-no"),
+      tkProgress: document.getElementById("room-tk-progress"),
+      tkSelect: document.getElementById("room-tk-select"),
+      tkZoomOutBtn: document.getElementById("room-tk-zoom-out"),
+      tkZoomPct: document.getElementById("room-tk-zoom-pct"),
+      tkZoomInBtn: document.getElementById("room-tk-zoom-in"),
+      tkResetBtn: document.getElementById("room-tk-reset-btn"),
+      tkZoomBtn: document.getElementById("room-tk-zoom-btn"),
+      tkCloseBtn: document.getElementById("room-tk-close-btn"),
+      tkTitle: document.getElementById("room-tk-title"),
+      tkHint: document.getElementById("room-tk-hint"),
+      tkList: document.getElementById("room-tk-list"),
+      tkSeal: document.getElementById("room-tk-seal"),
       bpLocBadge: document.getElementById("room-bp-loc-badge"),
+      bpZoomOutBtn: document.getElementById("room-bp-zoom-out"),
+      bpZoomPct: document.getElementById("room-bp-zoom-pct"),
+      bpZoomInBtn: document.getElementById("room-bp-zoom-in"),
       bpZoomBtn: document.getElementById("room-bp-zoom-btn"),
       bpCloseBtn: document.getElementById("room-bp-close-btn"),
       bpPaper: document.getElementById("room-bp-paper"),
       handSldSvg: document.getElementById("room-hand-sld-svg"),
+      bpDcsBar: document.getElementById("room-bp-dcs-bar"),
+      bpDcsTitle: document.getElementById("room-bp-dcs-title"),
+      bpDcsStatus: document.getElementById("room-bp-dcs-status"),
+      bpDcsStartBtn: document.getElementById("room-bp-dcs-start"),
+      bpDcsStopBtn: document.getElementById("room-bp-dcs-stop"),
+      bpDcsResetBtn: document.getElementById("room-bp-dcs-reset"),
+      roomLocalAlarm: document.getElementById("room-local-alarm"),
+      roomLocalAlarmTag: document.getElementById("room-local-alarm-tag"),
+      roomLocalAlarmText: document.getElementById("room-local-alarm-text"),
+      roomLocalAlarmResetBtn: document.getElementById("room-local-alarm-reset-btn"),
       pointerLockBtn: document.getElementById("room-pointer-lock-btn"),
       resetViewBtn: document.getElementById("room-reset-view-btn"),
       crosshair: document.getElementById("room-crosshair"),
@@ -3150,10 +3240,6 @@
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, 0.09, 0, w + 0.08, 0.18, d + 0.08, 0xeab308);
         addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, 0, 0.18 + (h - 0.18) / 2, 0, w, h - 0.18, d, 0xc5cdd6);
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h * 0.65, d / 2 + 0.01, w * 0.76, h * 0.42, 0.01, 0x334155);
-
-        if (p.id === "ac_near_g01") {
-          addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, -0.82, 2.2, -0.35, 0.45, 4.4, 0.45, 0xb8c2cc);
-        }
       } else if (p.kind === "ppe_cabinet_pair") {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0x1d4ed8);
         const front = new THREE.Mesh(
@@ -3501,6 +3587,16 @@
     addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, hp.x, hp.y, frontFaceZ + 0.007, 0.032, 0.095, 0.014, 0x32363b);
     addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, hp.x, hp.y + 0.012, frontFaceZ + 0.022, 0.016, 0.022, 0.024, 0x32363b);
     addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, hp.x, hp.y - 0.01, frontFaceZ + 0.033, 0.022, 0.072, 0.012, 0x1e2227);
+
+    // 柜顶眉板正中小号工业红罩独立报警灯 (底座静态合批，红罩共享 1 个动态 InstancedMesh = 1 DC，零灯光!)
+    const crownZ = d / 2 - 0.09;
+    addCabStatic("static_cyl_y", assets.unitCylYGeom, assets.instMatteStdMat, 0, h + 0.014, crownZ, 0.044, 0.028, 0.044, 0x1e242b);
+    addCabStatic("static_cyl_y", assets.unitCylYGeom, assets.instMetalStdMat, 0, h + 0.096, crownZ, 0.038, 0.012, 0.038, 0x94a3b8);
+    const alarmDomeIdx = dynInst.alloc("dyn_cab_alarm_dome", assets.unitCylYGeom, assets.lampInstMat, true);
+    composeBoxMatrix(sc.m4b, 0, h + 0.058, crownZ, 0.036, 0.068, 0.036);
+    sc.m4.multiplyMatrices(rootWorldM4, sc.m4b);
+    dynInst.setMatrix("dyn_cab_alarm_dome", alarmDomeIdx, sc.m4);
+    dynInst.setColorHex("dyn_cab_alarm_dome", alarmDomeIdx, 0x4d1515);
 
     // 3A-3E. 凸起 3D 仪器外壳侧面实体 (保证斜视 +28mm / +13mm / +11mm / +10mm 立体凸起厚度，全部合批!)
     if (layout.relay) {
@@ -3874,6 +3970,31 @@
       });
     }
 
+    // 7B. 每面柜预置离屏 alarmReset 物理复归按钮代理 (仅当该柜 alarmActive === true 时参与射线检测与高亮!)
+    const alarmResetKey = placement.cabId + ":alarmReset";
+    const alarmResetProxy = new THREE.Mesh(assets.unitBoxGeom);
+    if (layout.relay) {
+      alarmResetProxy.position.set(
+        layout.relay.x + layout.relay.w * 0.04,
+        layout.relay.y - layout.relay.h * 0.02,
+        frontFaceZ + layout.relay.d + 0.014
+      );
+    } else {
+      alarmResetProxy.position.set(0.195, 1.84, frontFaceZ + 0.024);
+    }
+    alarmResetProxy.scale.set(0.07, 0.07, 0.06);
+    alarmResetProxy.userData = {
+      cabId: placement.cabId,
+      partId: "alarmReset",
+      hotspotKey: alarmResetKey
+    };
+    proxyCabRoot.add(alarmResetProxy);
+    sceneApp.hotspotRecords[alarmResetKey] = {
+      cabId: placement.cabId,
+      partId: "alarmReset",
+      meshes: [alarmResetProxy]
+    };
+
     sceneApp.proxyRoot.add(proxyCabRoot);
     sceneApp.scene.add(root);
 
@@ -3894,6 +4015,7 @@
       proxyCabRoot: proxyCabRoot,
       proxyDoorPivot: proxyDoorPivot,
       proxyTruckGroup: proxyTruckGroup,
+      alarmResetProxy: alarmResetProxy,
       frontCanvas: frontCanvas,
       frontTex: frontTex,
       midDoorCanvas: midDoorCanvas,
@@ -3909,11 +4031,15 @@
       lotoGroup: lotoGroup,
       groundWireGroup: groundWireGroup,
       mvLightOn: Boolean(initialVis.mvLightOn),
+      alarmActive: Boolean(initialVis.alarmActive),
+      alarmMessage: initialVis.alarmMessage || "",
+      alarmPointId: initialVis.alarmPointId || placement.cabId,
       mechTripTimer: 0,
       currentShutterAngle: 0,
       dyn: {
         mvLampBarIdx: mvLampBarIdx,
         busGlowBarIdx: busGlowBarIdx,
+        alarmDomeIdx: alarmDomeIdx,
         lamps: lampIndices,
         semaphores: dynSem,
         pistol: dynPistol,
@@ -3958,6 +4084,7 @@
       vis.groundWire ? 1 : 0,
       vis.bztLink ? 1 : 0,
       vis.mvLightOn ? 1 : 0,
+      vis.alarmActive ? 1 : 0,
       vis.opsCountText || "00093",
       vis.vsi1KeyHolder || "-",
       vis.doorOpen ? 1 : 0,
@@ -3992,6 +4119,36 @@
     rec.targetMvAngle = vis.mvLightOn ? -0.68 : 0.68;
     rec.targetEarthAngle = vis.earth === "closed" ? Math.PI / 2 : 0;
     rec.mvLightOn = Boolean(vis.mvLightOn);
+    const prevAlarm = rec.alarmActive;
+    rec.alarmActive = Boolean(vis.alarmActive);
+    rec.alarmMessage = vis.alarmMessage || "";
+    rec.alarmPointId = vis.alarmPointId || rec.cabId;
+
+    if (dyn && rec.dyn.alarmDomeIdx !== undefined && (immediate || prevAlarm !== rec.alarmActive)) {
+      dyn.setColorHex("dyn_cab_alarm_dome", rec.dyn.alarmDomeIdx, rec.alarmActive ? 0xff2424 : 0x4d1515);
+    }
+
+    // 该柜处于报警态时，实时对齐 room-logic.js 输出的 [R] 物理复归键热点位置
+    if (rec.alarmActive && (immediate || !prevAlarm) && rec.alarmResetProxy) {
+      const RL = window.ALRoomLogic;
+      const snap = sceneApp.snapshot;
+      if (RL && snap && typeof RL.getCabinetHotspots === "function") {
+        const hsList = RL.getCabinetHotspots(rec.cabId, snap.state, snap.derived, {
+          alarmPoints: snap.alarm ? snap.alarm.points : null
+        });
+        for (let hi = 0; hi < hsList.length; hi++) {
+          if (hsList[hi].partId === "alarmReset") {
+            const h = hsList[hi];
+            if (h.localPos) rec.alarmResetProxy.position.set(h.localPos.x, h.localPos.y, h.localPos.z);
+            if (h.size) rec.alarmResetProxy.scale.set(h.size.width, h.size.height, h.size.depth);
+            if (rec.proxyCabRoot && rec.proxyCabRoot.parent) {
+              rec.alarmResetProxy.updateMatrixWorld(true);
+            }
+            break;
+          }
+        }
+      }
+    }
 
     if (immediate) {
       rec.currentDoorAngle = rec.targetDoorAngle;
@@ -4347,11 +4504,13 @@
 
     // 创建全部 28 面 10kV / VSI 可交互开关柜
     const snap = sceneApp.snapshot || (window.ALAppBridge ? window.ALAppBridge.getSnapshot() : null);
+    const initAlarmPoints = snap && snap.alarm && snap.alarm.points ? snap.alarm.points : {};
     sceneApp.placements.forEach(function (p) {
       const vis = snap
         ? RL.getCabinetVisualState(p.cabId, snap.state, snap.derived, {
             selectedCabId: snap.selectedCabId,
-            targetCabId: snap.targetCabId
+            targetCabId: snap.targetCabId,
+            alarmPoints: initAlarmPoints
           })
         : {
             cabId: p.cabId,
@@ -4432,14 +4591,16 @@
     const RL = window.ALRoomLogic;
     if (!RL) return;
 
-    // 1. 同步视图单选框与 2D/3D 容器显隐
+    // 1. 同步视图单选框与 2D / 3D / 实际运行状态容器显隐
     const dom = getDom();
-    const is3d = snapshot.viewMode === "3d";
+    const vm = snapshot.viewMode || "2d";
+    const is3d = vm === "3d";
     const entering3d = is3d && sceneApp.lastViewMode !== "3d";
-    sceneApp.lastViewMode = is3d ? "3d" : "2d";
+    sceneApp.lastViewMode = vm;
 
-    if (dom.view2dRadio) dom.view2dRadio.checked = !is3d;
+    if (dom.view2dRadio) dom.view2dRadio.checked = vm === "2d";
     if (dom.view3dRadio) dom.view3dRadio.checked = is3d;
+    if (dom.viewLiveRadio) dom.viewLiveRadio.checked = vm === "live";
     if (dom.toolbar2d) dom.toolbar2d.hidden = is3d;
     if (dom.toolbar3d) dom.toolbar3d.hidden = !is3d;
     if (dom.diagramViewport) dom.diagramViewport.hidden = is3d;
@@ -4461,23 +4622,40 @@
       if (sceneApp.blueprint.open) {
         setBlueprintState(false, false);
       }
+      if (sceneApp.ticket.mode !== "hidden") {
+        setTicketState("hidden");
+      }
       if (sceneApp.expanded || getFullscreenElement()) {
         exitFullscreenMode();
       }
     }
 
-    // 2. 更新所有 3D 开关柜状态与贴图
+    // 2. 更新所有 3D 开关柜状态与贴图 (同步各柜独立点位报警与柜顶红罩)
     if (sceneApp.initialized) {
+      const alarmPoints = snapshot.alarm && snapshot.alarm.points ? snapshot.alarm.points : {};
       const ctx = {
         selectedCabId: snapshot.selectedCabId,
-        targetCabId: snapshot.targetCabId
+        targetCabId: snapshot.targetCabId,
+        alarmPoints: alarmPoints
       };
+      const alarmingCabs = [];
       sceneApp.placements.forEach(function (p) {
         const rec = sceneApp.cabinetRecords[p.cabId];
         if (!rec) return;
         const vis = RL.getCabinetVisualState(p.cabId, snapshot.state, snapshot.derived, ctx);
-        if (vis) applyCabinetVisual(rec, vis, false);
+        if (vis) {
+          const cabAl = resolveCabinetAlarmInfo(p.cabId, alarmPoints);
+          if (cabAl && !vis.alarmActive) {
+            vis.alarmActive = true;
+            vis.alarmMessage = cabAl.message || "";
+            vis.alarmPointId = cabAl.pointId || p.cabId;
+          }
+          applyCabinetVisual(rec, vis, false);
+          if (rec.alarmActive) alarmingCabs.push(p.cabId);
+        }
       });
+      sceneApp.alarmingCabIds = alarmingCabs;
+      sceneApp.lastAlarmFlashPhase = -1;
 
       updatePooledMvPointLight();
 
@@ -4537,10 +4715,215 @@
       }
     }
 
-    // 3. 同步极简覆盖提示与手持实时图纸 (仅当图纸举起时才更新，放下时 0ms 开销!)
+    // 3. 同步极简覆盖提示、3D 游戏任务条、当前面对报警柜局部提示卡、手持实时图纸与操作票
     renderMinimalOverlay(snapshot);
+    syncRoomGameHud(snapshot);
+    syncLocalAlarmHud();
+    if (snapshot.selectedMotorId !== undefined) {
+      sceneApp.blueprint.selectedMotorId = snapshot.selectedMotorId || null;
+    }
+    syncBlueprintDcsBar(snapshot);
     if (sceneApp.blueprint.open) {
       refreshHandheldBlueprint(false);
+    }
+    if (sceneApp.ticket.mode !== "hidden") {
+      renderHandheldTicket(snapshot, false);
+    }
+  }
+
+  function formatGameClock3d(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const mm = String(Math.floor(s / 60)).padStart(2, "0");
+    const ss = String(s % 60).padStart(2, "0");
+    return mm + ":" + ss;
+  }
+
+  function syncRoomGameHud(snapshot) {
+    const dom = getDom();
+    const g = snapshot && snapshot.game ? snapshot.game : null;
+    const modalOpen = Boolean(
+      (dom.gameResultModal && !dom.gameResultModal.hidden) ||
+        (g && (g.resultOpen || g.modalOpen || g.showResult || (g.completed && !g.active)))
+    );
+    if (modalOpen && sceneApp.pointerLocked) {
+      exitPointerLockIfActive();
+    }
+
+    if (!dom.roomGameHud) return;
+    const show = Boolean(
+      snapshot &&
+        snapshot.viewMode === "3d" &&
+        snapshot.mode === "game" &&
+        g &&
+        (g.active || g.roundNo || g.title)
+    );
+    dom.roomGameHud.hidden = !show;
+    if (!show) return;
+
+    if (dom.roomGameRound) {
+      dom.roomGameRound.textContent = g.roundLabel || ("第 " + (g.roundNo || g.round || 1) + " 关");
+    }
+    if (dom.roomGameTitle) {
+      dom.roomGameTitle.textContent = g.title || (g.event && g.event.title) || "突发事件处置";
+    }
+    if (dom.roomGameProgress) {
+      if (g.progressText) {
+        dom.roomGameProgress.textContent = g.progressText;
+      } else if (Array.isArray(g.objectives)) {
+        const doneCount = g.objectives.filter(function (o) { return Boolean(o && o.done); }).length;
+        dom.roomGameProgress.textContent = doneCount + "/" + g.objectives.length;
+      } else if (typeof g.completedObjectives === "number" && typeof g.totalObjectives === "number") {
+        dom.roomGameProgress.textContent = g.completedObjectives + "/" + g.totalObjectives;
+      }
+    }
+    if (dom.roomGameTimer) {
+      dom.roomGameTimer.textContent =
+        g.timerText || formatGameClock3d(g.elapsedSec !== undefined ? g.elapsedSec : g.elapsed);
+    }
+  }
+
+  const CAB_TO_MOTOR_LINK = { G03: "C01_1", G11: "C01_2", G17: "C01_3" };
+  const MOTOR_TO_CAB_LINK = { C01_1: "G03", C01_2: "G11", C01_3: "G17" };
+
+  function resolveCabinetAlarmInfo(cabId, alarmPoints) {
+    if (!cabId || !alarmPoints) return null;
+    const RL = window.ALRoomLogic;
+    if (RL && typeof RL.getCabinetAlarm === "function") {
+      const info = RL.getCabinetAlarm(cabId, alarmPoints);
+      if (info) return info;
+    }
+    if (alarmPoints[cabId]) return alarmPoints[cabId];
+    const linkedMotor = CAB_TO_MOTOR_LINK[cabId];
+    if (linkedMotor && alarmPoints[linkedMotor]) return alarmPoints[linkedMotor];
+    const linkedCab = MOTOR_TO_CAB_LINK[cabId];
+    if (linkedCab && alarmPoints[linkedCab]) return alarmPoints[linkedCab];
+    return null;
+  }
+
+  function findFacedAlarmingCabinet() {
+    if (!sceneApp.initialized || sceneApp.alarmingCabIds.length === 0) return null;
+
+    // 1. 优先取准星或指针直接瞄准的报警柜
+    if (sceneApp.aimedHotspot) {
+      const r1 = sceneApp.cabinetRecords[sceneApp.aimedHotspot.cabId];
+      if (r1 && r1.alarmActive) return r1;
+    }
+    if (sceneApp.aimedCabId) {
+      const r2 = sceneApp.cabinetRecords[sceneApp.aimedCabId];
+      if (r2 && r2.alarmActive) return r2;
+    }
+
+    // 2. 取屏幕中心视线直指的报警柜
+    const centerHit = raycastCabinetAtNdc(0, 0, 4.8);
+    if (centerHit) {
+      const r3 = sceneApp.cabinetRecords[centerHit.cabId];
+      if (r3 && r3.alarmActive) return r3;
+    }
+
+    // 3. 若就近站立在某报警柜前 (<= 2.6m) 且面朝该柜 (前向点积 > 0.35)，展示该柜局部提示卡；转身看别处即隐藏
+    const RL = window.ALRoomLogic;
+    if (RL && typeof RL.getNearestCabinetId === "function") {
+      const nearId = RL.getNearestCabinetId(sceneApp.playerPos, 2.6);
+      const r4 = nearId ? sceneApp.cabinetRecords[nearId] : null;
+      if (r4 && r4.alarmActive) {
+        const dx = r4.placement.position.x - sceneApp.playerPos.x;
+        const dz = r4.placement.position.z - sceneApp.playerPos.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const fwdX = -Math.sin(sceneApp.yawRad);
+        const fwdZ = -Math.cos(sceneApp.yawRad);
+        if ((dx * fwdX + dz * fwdZ) / len > 0.35) {
+          return r4;
+        }
+      }
+    }
+    return null;
+  }
+
+  function syncLocalAlarmHud() {
+    const dom = getDom();
+    if (!dom.roomLocalAlarm) return;
+    const rec = findFacedAlarmingCabinet();
+    if (!rec) {
+      sceneApp.localAlarmCabId = null;
+      sceneApp.localAlarmPointId = null;
+      dom.roomLocalAlarm.hidden = true;
+      return;
+    }
+    const alarmPoints =
+      sceneApp.snapshot && sceneApp.snapshot.alarm && sceneApp.snapshot.alarm.points
+        ? sceneApp.snapshot.alarm.points
+        : {};
+    const info = resolveCabinetAlarmInfo(rec.cabId, alarmPoints);
+    const pointId = (info && info.pointId) || rec.alarmPointId || rec.cabId;
+    const label = (info && info.label) || rec.cabId;
+    const msg = (info && info.message) || rec.alarmMessage || "本柜存在联锁或操作报警，请核对后就地复位";
+
+    sceneApp.localAlarmCabId = rec.cabId;
+    sceneApp.localAlarmPointId = pointId;
+    dom.roomLocalAlarm.hidden = false;
+    if (dom.toast && !dom.toast.hidden && dom.toast.classList.contains("is-error")) {
+      if (sceneApp.toastTimer) {
+        clearTimeout(sceneApp.toastTimer);
+        sceneApp.toastTimer = null;
+      }
+      dom.toast.hidden = true;
+    }
+    if (dom.roomLocalAlarmTag) dom.roomLocalAlarmTag.textContent = label + " 报警";
+    if (dom.roomLocalAlarmText) dom.roomLocalAlarmText.textContent = msg;
+    if (dom.roomLocalAlarmResetBtn) {
+      dom.roomLocalAlarmResetBtn.textContent = "复位 " + label + " (R)";
+    }
+  }
+
+  const MOTOR_META_3D = {
+    C01_1: { title: "1#空压机 C01.1", short: "C01.1", cab: "G03" },
+    C01_2: { title: "2#空压机 C01.2", short: "C01.2", cab: "G11" },
+    C01_3: { title: "3#空压机 C01.3", short: "C01.3", cab: "G17" }
+  };
+
+  function syncBlueprintDcsBar(snapshot) {
+    const dom = getDom();
+    if (!dom.bpDcsBar) return;
+    const snap = snapshot || sceneApp.snapshot;
+    const motorId =
+      (snap && snap.selectedMotorId) || sceneApp.blueprint.selectedMotorId || null;
+
+    if (!sceneApp.blueprint.open || !sceneApp.blueprint.zoomed || !motorId || !MOTOR_META_3D[motorId]) {
+      dom.bpDcsBar.hidden = true;
+      return;
+    }
+
+    const meta = MOTOR_META_3D[motorId];
+    const mState =
+      snap && snap.derived && snap.derived.motors && snap.derived.motors[motorId]
+        ? snap.derived.motors[motorId]
+        : { running: false, mode: "stopped", freq: 0 };
+    const isRunning = Boolean(mState.running);
+    const alarmPoints = snap && snap.alarm && snap.alarm.points ? snap.alarm.points : {};
+    const motorAlarm = alarmPoints[motorId] || alarmPoints[meta.cab] || null;
+
+    let statusText = "停机待命 (中控室远程启动)";
+    if (mState.mode === "dol") statusText = "工频运行 50.0Hz (" + meta.cab + " 已合闸)";
+    else if (mState.mode === "vsi_ramp") statusText = "变频软起升频 " + Number(mState.freq || 0).toFixed(0) + "Hz";
+    else if (mState.mode === "vsi_run") statusText = "变频运行 " + Number(mState.freq || 0).toFixed(0) + "Hz";
+    if (motorAlarm) {
+      statusText = "报警: " + (motorAlarm.message || statusText);
+    }
+
+    dom.bpDcsBar.hidden = false;
+    if (dom.bpDcsTitle) dom.bpDcsTitle.textContent = meta.title + " · 中控 DCS";
+    if (dom.bpDcsStatus) {
+      dom.bpDcsStatus.textContent = statusText;
+      dom.bpDcsStatus.classList.toggle("is-live", isRunning || Boolean(motorAlarm));
+    }
+    if (dom.bpDcsStartBtn) dom.bpDcsStartBtn.disabled = isRunning;
+    if (dom.bpDcsStopBtn) dom.bpDcsStopBtn.disabled = !isRunning;
+    if (dom.bpDcsResetBtn) {
+      dom.bpDcsResetBtn.hidden = !motorAlarm;
+      if (motorAlarm) {
+        dom.bpDcsResetBtn.setAttribute("data-reset-point", motorAlarm.pointId || motorId);
+        dom.bpDcsResetBtn.textContent = "复位 " + meta.short + " 报警";
+      }
     }
   }
 
@@ -4556,11 +4939,17 @@
       RL && typeof RL.getNearestCabinetId === "function"
         ? RL.getNearestCabinetId(sceneApp.playerPos, 4.0)
         : null;
+    const selectedMotorId =
+      (sceneApp.snapshot && sceneApp.snapshot.selectedMotorId) ||
+      sceneApp.blueprint.selectedMotorId ||
+      null;
 
     const renderKey =
       sceneApp.snapshotRev +
       "|" +
       (playerCabId || "") +
+      "|" +
+      (selectedMotorId || "") +
       "|" +
       (sceneApp.blueprint.zoomed ? 1 : 0);
 
@@ -4584,18 +4973,158 @@
     if (bridge && typeof bridge.renderLiveSldInto === "function") {
       bridge.renderLiveSldInto(dom.handSldSvg, {
         playerCabId: playerCabId,
+        selectedMotorId: selectedMotorId,
         interactive: Boolean(sceneApp.blueprint.zoomed),
         derived: sceneApp.snapshot ? sceneApp.snapshot.derived : undefined,
-        force: Boolean(force)
+        force: Boolean(force),
+        onSelectMotor: function (mid) {
+          sceneApp.blueprint.selectedMotorId = mid || null;
+          if (
+            mid &&
+            bridge &&
+            typeof bridge.selectMotor === "function" &&
+            !(sceneApp.snapshot && sceneApp.snapshot.selectedMotorId === mid)
+          ) {
+            bridge.selectMotor(mid);
+          }
+          syncBlueprintDcsBar(sceneApp.snapshot);
+        }
       });
     }
   }
 
-  function setBlueprintState(open, zoomed) {
+  function isCompactViewport() {
+    return Boolean(
+      window.innerWidth <= 920 ||
+        (window.matchMedia && window.matchMedia("(max-width: 920px)").matches)
+    );
+  }
+
+  const HANDHELD_ZOOM_LEVELS = [
+    { level: 0, zoomed: false, pct: 86, contentScale: 1.0, label: "86%" },
+    { level: 1, zoomed: false, pct: 100, contentScale: 1.0, label: "100%" },
+    { level: 2, zoomed: true, pct: 100, contentScale: 1.0, label: "100%" },
+    { level: 3, zoomed: true, pct: 120, contentScale: 1.2, label: "120%" },
+    { level: 4, zoomed: true, pct: 140, contentScale: 1.4, label: "140%" }
+  ];
+
+  function getZoomSpec(level) {
+    const idx = clamp(Math.round(Number(level) || 0), 0, HANDHELD_ZOOM_LEVELS.length - 1);
+    return HANDHELD_ZOOM_LEVELS[idx];
+  }
+
+  function applyBlueprintZoomUi() {
+    const dom = getDom();
+    const spec = getZoomSpec(sceneApp.blueprint.zoomLevel);
+    if (dom.handBlueprint) {
+      dom.handBlueprint.setAttribute("data-zoom-level", String(spec.level));
+      dom.handBlueprint.style.setProperty("--bp-content-scale", String(spec.contentScale));
+    }
+    if (dom.bpZoomPct) {
+      dom.bpZoomPct.textContent = spec.label;
+    }
+    if (dom.bpZoomOutBtn) {
+      dom.bpZoomOutBtn.disabled = spec.level <= 0;
+    }
+    if (dom.bpZoomInBtn) {
+      dom.bpZoomInBtn.disabled = spec.level >= HANDHELD_ZOOM_LEVELS.length - 1;
+    }
+  }
+
+  function applyTicketZoomUi() {
+    const dom = getDom();
+    const spec = getZoomSpec(sceneApp.ticket.zoomLevel);
+    if (dom.handTicket) {
+      dom.handTicket.setAttribute("data-zoom-level", String(spec.level));
+    }
+    if (dom.tkZoomPct) {
+      dom.tkZoomPct.textContent = spec.label;
+    }
+    if (dom.tkZoomOutBtn) {
+      dom.tkZoomOutBtn.disabled = spec.level <= 0;
+    }
+    if (dom.tkZoomInBtn) {
+      dom.tkZoomInBtn.disabled = spec.level >= HANDHELD_ZOOM_LEVELS.length - 1;
+    }
+  }
+
+  function resolveHandheldZoomTarget(which) {
+    const bpOpen = Boolean(sceneApp.blueprint.open);
+    const tkOpen = sceneApp.ticket.mode !== "hidden";
+    if (which === "blueprint") return bpOpen ? "blueprint" : null;
+    if (which === "ticket") return tkOpen ? "ticket" : null;
+    if (bpOpen && sceneApp.blueprint.zoomed) return "blueprint";
+    if (tkOpen && sceneApp.ticket.mode === "zoomed") return "ticket";
+    if (sceneApp.lastHandheld === "blueprint" && bpOpen) return "blueprint";
+    if (sceneApp.lastHandheld === "ticket" && tkOpen) return "ticket";
+    if (bpOpen) return "blueprint";
+    if (tkOpen) return "ticket";
+    return null;
+  }
+
+  function getHandheldZoom() {
+    const bpSpec = getZoomSpec(sceneApp.blueprint.zoomLevel);
+    const tkSpec = getZoomSpec(sceneApp.ticket.zoomLevel);
+    return {
+      target: resolveHandheldZoomTarget(),
+      lastHandheld: sceneApp.lastHandheld,
+      blueprint: {
+        open: Boolean(sceneApp.blueprint.open),
+        mode: !sceneApp.blueprint.open ? "closed" : sceneApp.blueprint.zoomed ? "zoomed" : "half",
+        level: bpSpec.level,
+        pct: bpSpec.pct
+      },
+      ticket: {
+        open: sceneApp.ticket.mode !== "hidden",
+        mode: sceneApp.ticket.mode,
+        level: tkSpec.level,
+        pct: tkSpec.pct
+      }
+    };
+  }
+
+  function stepHandheldZoom(delta, which) {
+    const step = Number(delta) || 0;
+    const target = resolveHandheldZoomTarget(which);
+    if (!target || step === 0) {
+      return Object.assign({ changed: false }, getHandheldZoom());
+    }
+    sceneApp.lastHandheld = target;
+    if (target === "blueprint") {
+      const cur = sceneApp.blueprint.zoomLevel;
+      const next = clamp(cur + (step > 0 ? 1 : -1), 0, HANDHELD_ZOOM_LEVELS.length - 1);
+      const spec = getZoomSpec(next);
+      setBlueprintState(true, spec.zoomed, next);
+      return Object.assign({ changed: next !== cur }, getHandheldZoom());
+    }
+    const curTk = sceneApp.ticket.zoomLevel;
+    const nextTk = clamp(curTk + (step > 0 ? 1 : -1), 0, HANDHELD_ZOOM_LEVELS.length - 1);
+    const tkSpec = getZoomSpec(nextTk);
+    setTicketState(tkSpec.zoomed ? "zoomed" : "half", nextTk);
+    return Object.assign({ changed: nextTk !== curTk }, getHandheldZoom());
+  }
+
+  function setBlueprintState(open, zoomed, explicitLevel) {
     const nextOpen = Boolean(open);
     const nextZoomed = Boolean(nextOpen && zoomed);
     const modeChanged =
       sceneApp.blueprint.open !== nextOpen || sceneApp.blueprint.zoomed !== nextZoomed;
+
+    // 移动端双持互斥，桌面放大时自动折叠另一侧写字板防叠压
+    if (nextOpen && (nextZoomed || isCompactViewport()) && sceneApp.ticket.mode !== "hidden") {
+      setTicketState("hidden");
+    }
+
+    if (nextOpen) {
+      sceneApp.lastHandheld = "blueprint";
+      if (typeof explicitLevel === "number") {
+        sceneApp.blueprint.zoomLevel = clamp(Math.round(explicitLevel), 0, HANDHELD_ZOOM_LEVELS.length - 1);
+      } else if (nextZoomed) {
+        if (sceneApp.blueprint.zoomLevel < 2) sceneApp.blueprint.zoomLevel = 2;
+      } else if (sceneApp.blueprint.zoomLevel >= 2 || !sceneApp.blueprint.open) {
+        sceneApp.blueprint.zoomLevel = 1;
+      }
+    }
 
     sceneApp.blueprint.open = nextOpen;
     sceneApp.blueprint.zoomed = nextZoomed;
@@ -4609,6 +5138,10 @@
         dom.handBlueprint.style.setProperty("--bp-sway-x", "0px");
         dom.handBlueprint.style.setProperty("--bp-sway-y", "0px");
       }
+    }
+    applyBlueprintZoomUi();
+    if (dom.hudLayer) {
+      dom.hudLayer.classList.toggle("has-half-blueprint", nextOpen && !nextZoomed);
     }
     if (dom.blueprintBtn) {
       dom.blueprintBtn.setAttribute("aria-pressed", nextOpen ? "true" : "false");
@@ -4624,13 +5157,15 @@
     if (dom.bpPaper) {
       dom.bpPaper.setAttribute(
         "title",
-        nextZoomed ? "点击图上柜体可同步选中对应控制区" : "点击图纸可放大细看"
+        nextZoomed ? "点击图上柜体或压缩机可同步操控" : "点击图纸可放大细看"
       );
     }
 
     if (nextOpen && nextZoomed && sceneApp.pointerLocked) {
       exitPointerLockIfActive();
     }
+
+    syncBlueprintDcsBar(sceneApp.snapshot);
 
     if (nextOpen) {
       refreshHandheldBlueprint(true);
@@ -4641,8 +5176,11 @@
     return {
       open: sceneApp.blueprint.open,
       zoomed: sceneApp.blueprint.zoomed,
+      zoomLevel: sceneApp.blueprint.zoomLevel,
+      zoomPct: getZoomSpec(sceneApp.blueprint.zoomLevel).pct,
       mode: !nextOpen ? "closed" : nextZoomed ? "zoomed" : "half",
-      playerCabId: sceneApp.blueprint.playerCabId
+      playerCabId: sceneApp.blueprint.playerCabId,
+      selectedMotorId: sceneApp.blueprint.selectedMotorId
     };
   }
 
@@ -4657,6 +5195,309 @@
     if (mode === "zoomed") return setBlueprintState(true, true);
     if (mode === "half") return setBlueprintState(true, false);
     return setBlueprintState(false, false);
+  }
+
+  // ==================== 第一视角右手持纸质倒闸操作票 (核对打勾) ====================
+
+  function populateTicketScenarioOptions() {
+    const dom = getDom();
+    const bridge = window.ALAppBridge;
+    if (!dom.tkSelect || !bridge || typeof bridge.getScenarios !== "function") return;
+    if (sceneApp.ticket.scenariosPopulated && dom.tkSelect.options.length > 0) return;
+
+    const list = bridge.getScenarios();
+    if (!Array.isArray(list) || list.length === 0) return;
+
+    dom.tkSelect.innerHTML = "";
+    const groups = {};
+    list.forEach(function (item) {
+      const grpName = item.group || "标准倒闸操作票";
+      let og = groups[grpName];
+      if (!og) {
+        og = document.createElement("optgroup");
+        og.label = grpName;
+        groups[grpName] = og;
+        dom.tkSelect.appendChild(og);
+      }
+      const opt = document.createElement("option");
+      opt.value = String(item.index);
+      opt.textContent =
+        "OP-" + String(item.index + 1).padStart(2, "0") + " · " + item.title;
+      og.appendChild(opt);
+    });
+    sceneApp.ticket.scenariosPopulated = true;
+  }
+
+  function createPenCheckSvg() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "tk-pen-svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M3.5 12.6 Q7.4 16.4 9.6 19.2 Q14.2 11.4 21.6 3.8");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "#b91c1c");
+    path.setAttribute("stroke-width", "2.7");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function showTicketHint(msg) {
+    const dom = getDom();
+    if (!dom.tkHint || !msg) return;
+    dom.tkHint.textContent = msg;
+    dom.tkHint.hidden = false;
+    if (sceneApp.ticket.hintTimer) {
+      clearTimeout(sceneApp.ticket.hintTimer);
+    }
+    sceneApp.ticket.hintTimer = setTimeout(function () {
+      sceneApp.ticket.hintTimer = null;
+      const d = getDom();
+      if (d.tkHint) d.tkHint.hidden = true;
+    }, 3500);
+  }
+
+  function clearTicketHint() {
+    if (sceneApp.ticket.hintTimer) {
+      clearTimeout(sceneApp.ticket.hintTimer);
+      sceneApp.ticket.hintTimer = null;
+    }
+    const dom = getDom();
+    if (dom.tkHint) dom.tkHint.hidden = true;
+  }
+
+  function renderHandheldTicket(snapshot, force) {
+    if (sceneApp.ticket.mode === "hidden") return;
+    const dom = getDom();
+    if (!dom.tkList) return;
+    const snap = snapshot || sceneApp.snapshot;
+    const tk = snap && snap.ticket ? snap.ticket : null;
+    if (!tk || !Array.isArray(tk.steps)) return;
+
+    populateTicketScenarioOptions();
+
+    const sig = [
+      tk.scenarioIdx,
+      tk.mode,
+      tk.executedCount,
+      tk.tickedCount,
+      tk.activeStepIdx,
+      tk.allExecuted ? 1 : 0,
+      tk.allTicked ? 1 : 0,
+      tk.steps
+        .map(function (s) {
+          return (
+            (s.isActive ? "1" : "0") +
+            (s.conditionMet ? "1" : "0") +
+            (s.executed ? "1" : "0") +
+            (s.ticked ? "1" : "0") +
+            (s.tickedTime || "")
+          );
+        })
+        .join(",")
+    ].join("|");
+
+    if (!force && sig === sceneApp.ticket.lastRenderSig) {
+      return;
+    }
+    sceneApp.ticket.lastRenderSig = sig;
+
+    if (dom.tkNo) dom.tkNo.textContent = tk.ticketNo || "OP-01";
+    if (dom.tkProgress) {
+      dom.tkProgress.textContent = "已打勾 " + tk.tickedCount + "/" + tk.totalSteps;
+    }
+    if (dom.tkTitle) dom.tkTitle.textContent = tk.title || "";
+    if (dom.tkSelect && String(dom.tkSelect.value) !== String(tk.scenarioIdx)) {
+      dom.tkSelect.value = String(tk.scenarioIdx);
+    }
+    if (dom.tkSeal) {
+      dom.tkSeal.hidden = !(tk.allExecuted && tk.allTicked);
+    }
+
+    const frag = document.createDocumentFragment();
+    let activeRowEl = null;
+
+    tk.steps.forEach(function (st) {
+      const readyToTick =
+        !st.ticked &&
+        ((st.kind === "check" && st.isActive && st.conditionMet) ||
+          (st.kind === "action" && st.executed));
+
+      const row = document.createElement("div");
+      row.className =
+        "room-tk-row" +
+        (st.isActive ? " is-active" : "") +
+        (st.executed ? " is-executed" : "") +
+        (st.ticked ? " is-ticked" : "") +
+        (readyToTick ? " is-ready-tick" : "");
+      row.setAttribute("role", "listitem");
+      row.setAttribute("data-step-idx", String(st.index));
+      row.setAttribute("data-cab-id", st.cabId || "");
+
+      const seqEl = document.createElement("span");
+      seqEl.className = "tk-seq";
+      seqEl.textContent = String(st.index + 1).padStart(2, "0");
+
+      const descBtn = document.createElement("button");
+      descBtn.type = "button";
+      descBtn.className = "tk-desc-btn";
+      descBtn.setAttribute("data-tk-focus-cab", st.cabId || "");
+      const cabSpan = document.createElement("span");
+      cabSpan.className = "tk-cab-code";
+      cabSpan.textContent = "[" + (st.cabId || "-") + "]";
+      descBtn.appendChild(cabSpan);
+      descBtn.appendChild(document.createTextNode(st.text || ""));
+      if (readyToTick) {
+        const note = document.createElement("span");
+        note.className = "tk-kind-note";
+        note.textContent = st.kind === "check" ? "(可核对打勾)" : "(已到位·请打勾)";
+        descBtn.appendChild(note);
+      }
+
+      const timeEl = document.createElement("span");
+      timeEl.className = "tk-time";
+      timeEl.textContent = st.ticked && st.tickedTime ? st.tickedTime : "";
+
+      const markCell = document.createElement("div");
+      markCell.className = "tk-mark-cell";
+      const chkBtn = document.createElement("button");
+      chkBtn.type = "button";
+      chkBtn.className =
+        "tk-check-btn" +
+        (st.ticked ? " is-ticked" : "") +
+        (readyToTick ? " is-ready" : "");
+      chkBtn.setAttribute("data-tick-step", String(st.index));
+      chkBtn.setAttribute("aria-pressed", st.ticked ? "true" : "false");
+      chkBtn.setAttribute(
+        "aria-label",
+        (st.ticked ? "已打勾复核第 " : "核对并打勾第 ") + (st.index + 1) + " 步"
+      );
+      const box = document.createElement("span");
+      box.className = "tk-check-box";
+      if (st.ticked) {
+        box.appendChild(createPenCheckSvg());
+      }
+      chkBtn.appendChild(box);
+      markCell.appendChild(chkBtn);
+
+      row.appendChild(seqEl);
+      row.appendChild(descBtn);
+      row.appendChild(timeEl);
+      row.appendChild(markCell);
+      frag.appendChild(row);
+
+      if (st.isActive) {
+        activeRowEl = row;
+      }
+    });
+
+    dom.tkList.innerHTML = "";
+    dom.tkList.appendChild(frag);
+
+    if (activeRowEl && (force || tk.activeStepIdx !== sceneApp.ticket.lastActiveStepIdx)) {
+      try {
+        activeRowEl.scrollIntoView({
+          block: "nearest",
+          behavior: REDUCED_MOTION ? "auto" : "smooth"
+        });
+      } catch (err) {
+        // ignore unsupported smooth options
+      }
+    }
+    sceneApp.ticket.lastActiveStepIdx = tk.activeStepIdx;
+  }
+
+  function getTicketState() {
+    const tk = sceneApp.snapshot && sceneApp.snapshot.ticket ? sceneApp.snapshot.ticket : null;
+    const m = sceneApp.ticket.mode;
+    return {
+      mode: m,
+      open: m !== "hidden",
+      zoomed: m === "zoomed",
+      zoomLevel: sceneApp.ticket.zoomLevel,
+      zoomPct: getZoomSpec(sceneApp.ticket.zoomLevel).pct,
+      scenarioIdx: tk ? tk.scenarioIdx : 0,
+      ticketNo: tk ? tk.ticketNo : "OP-01",
+      tickedCount: tk ? tk.tickedCount : 0,
+      executedCount: tk ? tk.executedCount : 0,
+      totalSteps: tk ? tk.totalSteps : 0,
+      activeStepIdx: tk ? tk.activeStepIdx : 0,
+      allTicked: tk ? Boolean(tk.allTicked) : false
+    };
+  }
+
+  function setTicketState(mode, explicitLevel) {
+    const nextMode =
+      mode === "zoomed" ? "zoomed" : mode === "half" ? "half" : "hidden";
+    const isOpen = nextMode !== "hidden";
+    const isZoomed = nextMode === "zoomed";
+
+    // 移动端单持互斥，桌面放大时自动折叠图纸防叠压
+    if (isOpen && (isZoomed || isCompactViewport()) && sceneApp.blueprint.open) {
+      setBlueprintState(false, false);
+    }
+
+    if (isOpen) {
+      sceneApp.lastHandheld = "ticket";
+      if (typeof explicitLevel === "number") {
+        sceneApp.ticket.zoomLevel = clamp(Math.round(explicitLevel), 0, HANDHELD_ZOOM_LEVELS.length - 1);
+      } else if (isZoomed) {
+        if (sceneApp.ticket.zoomLevel < 2) sceneApp.ticket.zoomLevel = 2;
+      } else if (sceneApp.ticket.zoomLevel >= 2 || sceneApp.ticket.mode === "hidden") {
+        sceneApp.ticket.zoomLevel = 1;
+      }
+    }
+
+    sceneApp.ticket.mode = nextMode;
+
+    const dom = getDom();
+    if (dom.handTicket) {
+      dom.handTicket.hidden = !isOpen;
+      dom.handTicket.classList.toggle("is-half", nextMode === "half");
+      dom.handTicket.classList.toggle("is-zoomed", isZoomed);
+      if (nextMode !== "half") {
+        dom.handTicket.style.setProperty("--tk-sway-x", "0px");
+        dom.handTicket.style.setProperty("--tk-sway-y", "0px");
+      }
+    }
+    applyTicketZoomUi();
+    if (dom.hudLayer) {
+      dom.hudLayer.classList.toggle("has-half-ticket", nextMode === "half");
+    }
+    if (dom.ticketBtn) {
+      dom.ticketBtn.setAttribute("aria-pressed", isOpen ? "true" : "false");
+      dom.ticketBtn.classList.toggle("is-active", isOpen);
+    }
+    if (dom.mobileTicketBtn) {
+      dom.mobileTicketBtn.setAttribute("aria-pressed", isOpen ? "true" : "false");
+      dom.mobileTicketBtn.classList.toggle("is-active", isOpen);
+    }
+    if (dom.tkZoomBtn) {
+      dom.tkZoomBtn.textContent = isZoomed ? "半举对照" : "放大细看";
+    }
+
+    if (isZoomed && sceneApp.pointerLocked) {
+      exitPointerLockIfActive();
+    }
+
+    if (isOpen) {
+      renderHandheldTicket(sceneApp.snapshot, true);
+    } else {
+      sceneApp.ticket.lastRenderSig = "";
+      clearTicketHint();
+    }
+
+    return getTicketState();
+  }
+
+  function toggleTicket() {
+    if (sceneApp.ticket.mode !== "hidden") {
+      return setTicketState("hidden");
+    }
+    return setTicketState("half");
   }
 
   function renderMinimalOverlay(snapshot) {
@@ -4683,17 +5524,37 @@
     if (!dom.toast || !fb || !fb.text) return;
     if (!sceneApp.snapshot || sceneApp.snapshot.viewMode !== "3d") return;
 
+    const isTicketHint = Boolean(fb.action && fb.action.type === "ticketTickHint");
+    if (isTicketHint && sceneApp.ticket.mode !== "hidden") {
+      showTicketHint(fb.text);
+    }
+
+    const isErr = fb.level === "error" || (!fb.level && fb.ok === false);
+
+    // 仅在错误级别且局部报警提示卡 #room-local-alarm 已接管展示时，才抑制底部重复红框；绝不误吞 level === "warn" 的操作票轻提示
+    if (isErr) {
+      if (dom.roomLocalAlarm && !dom.roomLocalAlarm.hidden) {
+        if (sceneApp.toastTimer) {
+          clearTimeout(sceneApp.toastTimer);
+          sceneApp.toastTimer = null;
+        }
+        dom.toast.hidden = true;
+        return;
+      }
+    }
+
     dom.toast.textContent = fb.text;
     dom.toast.className = "room-toast";
-    if (fb.level === "error" || fb.ok === false) dom.toast.classList.add("is-error");
-    else if (fb.level === "success") dom.toast.classList.add("is-success");
+    if (fb.level === "error") dom.toast.classList.add("is-error");
     else if (fb.level === "warn") dom.toast.classList.add("is-warn");
+    else if (fb.level === "success") dom.toast.classList.add("is-success");
+    else if (fb.ok === false) dom.toast.classList.add("is-error");
     dom.toast.hidden = false;
 
     if (sceneApp.toastTimer) clearTimeout(sceneApp.toastTimer);
     sceneApp.toastTimer = setTimeout(function () {
       dom.toast.hidden = true;
-    }, fb.level === "error" ? 5200 : 3400);
+    }, isErr ? 4200 : 3500);
   }
 
   // ==================== 移动、自由视角平滑控制与柜面直点射线拾取 ====================
@@ -4858,6 +5719,10 @@
         const cid = ids[i];
         const hp = sceneApp.cabinetHitProxies[cid];
         if (hp) nearHits.push(hp);
+        const rec = sceneApp.cabinetRecords[cid];
+        if (rec && rec.alarmActive && rec.alarmResetProxy) {
+          nearHs.push(rec.alarmResetProxy);
+        }
         const hlist = sceneApp.cabinetHotspotProxies[cid];
         if (hlist) {
           for (let j = 0; j < hlist.length; j++) {
@@ -4922,9 +5787,24 @@
     const RL = window.ALRoomLogic;
     const snap = sceneApp.snapshot;
     if (!RL || !snap || typeof RL.getCabinetHotspots !== "function") return null;
-    const list = RL.getCabinetHotspots(cabId, snap.state, snap.derived);
+    const list = RL.getCabinetHotspots(cabId, snap.state, snap.derived, {
+      alarmPoints: snap.alarm ? snap.alarm.points : null
+    });
     for (let i = 0; i < list.length; i++) {
       if (list[i].partId === partId) return list[i];
+    }
+    if (partId === "alarmReset") {
+      const rec = sceneApp.cabinetRecords[cabId];
+      if (rec && rec.alarmActive) {
+        return {
+          cabId: cabId,
+          partId: "alarmReset",
+          partLabel: "报警复归",
+          tooltip: "点击按 [R] 复归键就地复位 " + cabId + " 报警",
+          tone: "live",
+          action: { type: "resetPointAlarm", pointId: rec.alarmPointId || cabId }
+        };
+      }
     }
     return null;
   }
@@ -4969,10 +5849,22 @@
 
   function triggerHotspotAction(cabId, partId) {
     const RL = window.ALRoomLogic;
-    if (!RL || typeof RL.executeCabinetHotspot !== "function") return null;
     if (partId === "mechTrip" && sceneApp.cabinetRecords[cabId]) {
       sceneApp.cabinetRecords[cabId].mechTripTimer = 0.28;
     }
+    if (partId === "alarmReset") {
+      if (RL && typeof RL.executeCabinetHotspot === "function") {
+        const res = RL.executeCabinetHotspot(cabId, partId);
+        if (res && res.ok) return res;
+      }
+      const rec = sceneApp.cabinetRecords[cabId];
+      const ptId = (rec && rec.alarmPointId) || cabId;
+      if (window.ALAppBridge && typeof window.ALAppBridge.resetPointAlarm === "function") {
+        return window.ALAppBridge.resetPointAlarm(ptId);
+      }
+      return null;
+    }
+    if (!RL || typeof RL.executeCabinetHotspot !== "function") return null;
     return RL.executeCabinetHotspot(cabId, partId);
   }
 
@@ -4981,6 +5873,8 @@
     const act = hsDesc.action || {};
     if (hsDesc.disabled) return "已退运闭锁";
     switch (hsDesc.partId) {
+      case "alarmReset":
+        return "复位 " + (hsDesc.cabId || act.pointId || "") + " 报警";
       case "breaker":
         return act.target === "open" ? "操作 · 分闸" : "操作 · 合闸";
       case "mechTrip":
@@ -5152,11 +6046,13 @@
           positionFrontBar(sceneApp.hoverRing, p, 0.24);
         }
       }
+      syncLocalAlarmHud();
       return;
     }
 
     dom.aimPrompt.hidden = true;
     if (sceneApp.hoverRing) sceneApp.hoverRing.visible = false;
+    syncLocalAlarmHud();
   }
 
   function handleCanvasClickAtNdc(nx, ny) {
@@ -5563,8 +6459,15 @@
       const joy = sceneApp.joystick;
 
       let turnDir = 0;
-      if (k.KeyQ || k.ArrowLeft) turnDir += 1;
-      if (k.KeyE || k.ArrowRight) turnDir -= 1;
+      if (k.ArrowLeft) turnDir += 1;
+      if (k.ArrowRight) turnDir -= 1;
+
+      if (sceneApp.pointerLocked) {
+        const resModal = document.getElementById("game-result-modal");
+        if (resModal && !resModal.hidden) {
+          exitPointerLockIfActive();
+        }
+      }
 
       const targetYawVel = turnDir * PLAYER_TURN_SPEED;
       const yawLerp = REDUCED_MOTION ? 1 : 1 - Math.exp(-16 * dt);
@@ -5798,7 +6701,7 @@
       updatePooledMvPointLight();
     }
 
-    // 4. 操作票目标信标柔和呼吸动画
+    // 4. 操作票目标信标柔和呼吸动画 + 仅在正在报警的柜体顶部红罩高频闪烁驱动 (零灯光、仅更新报警柜实例)
     if (sceneApp.targetBeacon && sceneApp.targetBeacon.group.visible && !REDUCED_MOTION) {
       sceneApp.targetBeacon.cone.position.y = 2.66 + Math.sin(nowMs * 0.005) * 0.08;
       sceneApp.targetBeacon.cone.rotation.y += dt * 1.4;
@@ -5806,20 +6709,52 @@
       sceneApp.targetBeacon.ring.scale.set(s, s, 1);
     }
 
-    // 5. 手持实时图纸步态微晃动与"当前位置"零开销同步 (仅当图纸举起时执行!)
-    if (sceneApp.blueprint.open) {
-      if (!sceneApp.blueprint.zoomed && !REDUCED_MOTION) {
-        const dom = getDom();
-        if (dom.handBlueprint) {
-          const spd = Math.hypot(sceneApp.velX, sceneApp.velZ);
-          const amp = clamp(spd / PLAYER_WALK_SPEED, 0, 1.15);
+    if (sceneApp.alarmingCabIds.length > 0 && sceneApp.dynInst) {
+      const phase = REDUCED_MOTION ? 1 : Math.floor(nowMs / 170) % 2;
+      if (phase !== sceneApp.lastAlarmFlashPhase) {
+        sceneApp.lastAlarmFlashPhase = phase;
+        const hex = phase === 1 ? 0xff2424 : 0x5c1010;
+        for (let ai = 0; ai < sceneApp.alarmingCabIds.length; ai++) {
+          const alRec = sceneApp.cabinetRecords[sceneApp.alarmingCabIds[ai]];
+          if (alRec && alRec.dyn && alRec.dyn.alarmDomeIdx !== undefined) {
+            sceneApp.dynInst.setColorHex("dyn_cab_alarm_dome", alRec.dyn.alarmDomeIdx, hex);
+          }
+        }
+      }
+    }
+
+    // 5. 手持实时图纸 & 右手持倒闸操作票步态微晃动与零开销同步 (仅当举起时执行!)
+    if (sceneApp.blueprint.open || sceneApp.ticket.mode === "half") {
+      const dom = getDom();
+      const spd = Math.hypot(sceneApp.velX, sceneApp.velZ);
+      const amp = clamp(spd / PLAYER_WALK_SPEED, 0, 1.15);
+      if (sceneApp.blueprint.open) {
+        if (!sceneApp.blueprint.zoomed && !REDUCED_MOTION && dom.handBlueprint) {
           const sx = (Math.cos(sceneApp.walkBobPhase * 0.5) * 4.5 * amp).toFixed(2) + "px";
           const sy = (Math.abs(Math.sin(sceneApp.walkBobPhase * 0.5)) * 5.0 * amp).toFixed(2) + "px";
           dom.handBlueprint.style.setProperty("--bp-sway-x", sx);
           dom.handBlueprint.style.setProperty("--bp-sway-y", sy);
         }
+        refreshHandheldBlueprint(false);
       }
-      refreshHandheldBlueprint(false);
+      if (sceneApp.ticket.mode === "half" && !REDUCED_MOTION && dom.handTicket) {
+        const tx = (-Math.cos(sceneApp.walkBobPhase * 0.5) * 4.2 * amp).toFixed(2) + "px";
+        const ty = (Math.abs(Math.sin(sceneApp.walkBobPhase * 0.5 + 0.6)) * 4.8 * amp).toFixed(2) + "px";
+        dom.handTicket.style.setProperty("--tk-sway-x", tx);
+        dom.handTicket.style.setProperty("--tk-sway-y", ty);
+      }
+    }
+
+    if (nowMs - sceneApp.perf.lastGameClockSyncMs >= 400) {
+      sceneApp.perf.lastGameClockSyncMs = nowMs;
+      const gHud = document.getElementById("room-game-hud");
+      if (gHud && !gHud.hidden) {
+        const srcTimer = document.getElementById("game-timer");
+        const dstTimer = document.getElementById("room-game-timer");
+        if (srcTimer && dstTimer && srcTimer.textContent && dstTimer.textContent !== srcTimer.textContent) {
+          dstTimer.textContent = srcTimer.textContent;
+        }
+      }
     }
 
     // 6. 节流射线检测与高亮框同步 (<= 20 Hz + 仅近距离柜体)
@@ -5871,6 +6806,8 @@
     if (k === "f") return "KeyF";
     if (k === "m") return "KeyM";
     if (k === "t") return "KeyT";
+    if (k === "o") return "KeyO";
+    if (k === "r") return "KeyR";
     if (k === " ") return "Space";
     if (k === "escape") return "Escape";
     return e.key || "";
@@ -5972,8 +6909,8 @@
   function bindGlobalUiEvents() {
     const dom = getDom();
 
-    // 2D / 3D 视图切换单选组
-    [dom.view2dRadio, dom.view3dRadio].forEach(function (radio) {
+    // 2D / 3D / 实际运行状态视图切换单选组
+    [dom.view2dRadio, dom.view3dRadio, dom.viewLiveRadio].forEach(function (radio) {
       if (!radio) return;
       radio.addEventListener("change", function () {
         if (!radio.checked || !window.ALAppBridge) return;
@@ -6040,9 +6977,29 @@
           evName,
           function (e) {
             e.stopPropagation();
+            if (sceneApp.blueprint.open) sceneApp.lastHandheld = "blueprint";
           },
           { passive: true }
         );
+      });
+      dom.handBlueprint.addEventListener("mouseenter", function () {
+        if (sceneApp.blueprint.open) sceneApp.lastHandheld = "blueprint";
+      });
+    }
+
+    if (dom.bpZoomOutBtn) {
+      dom.bpZoomOutBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        stepHandheldZoom(-1, "blueprint");
+      });
+    }
+
+    if (dom.bpZoomInBtn) {
+      dom.bpZoomInBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        stepHandheldZoom(1, "blueprint");
       });
     }
 
@@ -6068,6 +7025,192 @@
         e.stopPropagation();
         if (sceneApp.blueprint.open && !sceneApp.blueprint.zoomed) {
           setBlueprintState(true, true);
+        }
+      });
+    }
+
+    // 3D 当前面对报警柜就地复位按钮 (#room-local-alarm-reset-btn)
+    if (dom.roomLocalAlarmResetBtn) {
+      ["pointerdown", "mousedown", "touchstart", "touchend"].forEach(function (evName) {
+        dom.roomLocalAlarmResetBtn.addEventListener(
+          evName,
+          function (e) {
+            e.stopPropagation();
+          },
+          { passive: true }
+        );
+      });
+      dom.roomLocalAlarmResetBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        const ptId = sceneApp.localAlarmPointId || sceneApp.localAlarmCabId;
+        if (ptId && window.ALAppBridge && typeof window.ALAppBridge.resetPointAlarm === "function") {
+          window.ALAppBridge.resetPointAlarm(ptId);
+        }
+        focusCanvasHost();
+      });
+    }
+
+    // 3D 手持图纸底部 DCS 压缩机远程启停与就地报警复位按钮
+    function bindBpDcsActionBtn(btn, op) {
+      if (!btn) return;
+      btn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        const mid =
+          (sceneApp.snapshot && sceneApp.snapshot.selectedMotorId) ||
+          sceneApp.blueprint.selectedMotorId;
+        if (!mid || !window.ALAppBridge || typeof window.ALAppBridge.dispatchAction !== "function") {
+          return;
+        }
+        window.ALAppBridge.dispatchAction({ type: "dcsMotor", motorId: mid, op: op });
+      });
+    }
+    bindBpDcsActionBtn(dom.bpDcsStartBtn, "start");
+    bindBpDcsActionBtn(dom.bpDcsStopBtn, "stop");
+
+    if (dom.bpDcsResetBtn) {
+      dom.bpDcsResetBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        const ptId =
+          dom.bpDcsResetBtn.getAttribute("data-reset-point") ||
+          (sceneApp.snapshot && sceneApp.snapshot.selectedMotorId) ||
+          sceneApp.blueprint.selectedMotorId;
+        if (ptId && window.ALAppBridge && typeof window.ALAppBridge.resetPointAlarm === "function") {
+          window.ALAppBridge.resetPointAlarm(ptId);
+        }
+      });
+    }
+
+    // 手持倒闸操作票工具栏按钮、移动端快捷按钮与写字板交互事件
+    if (dom.ticketBtn) {
+      dom.ticketBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        toggleTicket();
+        focusCanvasHost();
+      });
+    }
+
+    if (dom.mobileTicketBtn) {
+      ["pointerdown", "mousedown", "touchstart", "touchend"].forEach(function (evName) {
+        dom.mobileTicketBtn.addEventListener(
+          evName,
+          function (e) {
+            e.stopPropagation();
+          },
+          { passive: true }
+        );
+      });
+      dom.mobileTicketBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleTicket();
+      });
+    }
+
+    if (dom.handTicket) {
+      ["pointerdown", "mousedown", "touchstart", "wheel"].forEach(function (evName) {
+        dom.handTicket.addEventListener(
+          evName,
+          function (e) {
+            e.stopPropagation();
+            if (sceneApp.ticket.mode !== "hidden") sceneApp.lastHandheld = "ticket";
+          },
+          { passive: true }
+        );
+      });
+      dom.handTicket.addEventListener("mouseenter", function () {
+        if (sceneApp.ticket.mode !== "hidden") sceneApp.lastHandheld = "ticket";
+      });
+    }
+
+    if (dom.tkZoomOutBtn) {
+      dom.tkZoomOutBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        stepHandheldZoom(-1, "ticket");
+      });
+    }
+
+    if (dom.tkZoomInBtn) {
+      dom.tkZoomInBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        stepHandheldZoom(1, "ticket");
+      });
+    }
+
+    if (dom.tkZoomBtn) {
+      dom.tkZoomBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTicketState(sceneApp.ticket.mode === "zoomed" ? "half" : "zoomed");
+      });
+    }
+
+    if (dom.tkCloseBtn) {
+      dom.tkCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTicketState("hidden");
+        focusCanvasHost();
+      });
+    }
+
+    if (dom.tkResetBtn) {
+      dom.tkResetBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearTicketHint();
+        if (window.ALAppBridge && typeof window.ALAppBridge.resetScenario === "function") {
+          window.ALAppBridge.resetScenario();
+        }
+      });
+    }
+
+    if (dom.tkSelect) {
+      dom.tkSelect.addEventListener("change", function (e) {
+        e.stopPropagation();
+        clearTicketHint();
+        const idx = Number(dom.tkSelect.value);
+        if (!Number.isNaN(idx) && window.ALAppBridge && typeof window.ALAppBridge.loadScenario === "function") {
+          window.ALAppBridge.loadScenario(idx);
+        }
+        dom.tkSelect.blur();
+      });
+    }
+
+    if (dom.tkList) {
+      dom.tkList.addEventListener("click", function (e) {
+        e.stopPropagation();
+        const tickBtn = e.target && e.target.closest ? e.target.closest("[data-tick-step]") : null;
+        if (tickBtn) {
+          e.preventDefault();
+          const stepIdx = Number(tickBtn.getAttribute("data-tick-step"));
+          if (
+            !Number.isNaN(stepIdx) &&
+            window.ALAppBridge &&
+            typeof window.ALAppBridge.toggleTicketStep === "function"
+          ) {
+            const res = window.ALAppBridge.toggleTicketStep(stepIdx);
+            if (res && res.ok === false && (res.noAlarm || res.level === "warn")) {
+              showTicketHint(res.msg || "相应步骤尚未完成，无法打勾。");
+            } else if (res && res.ok) {
+              clearTicketHint();
+            }
+          }
+          return;
+        }
+        const focusBtn = e.target && e.target.closest ? e.target.closest("[data-tk-focus-cab]") : null;
+        if (focusBtn && window.ALAppBridge) {
+          const cid = focusBtn.getAttribute("data-tk-focus-cab");
+          if (!cid) return;
+          if ((cid === "C01_1" || cid === "C01_2" || cid === "C01_3") && typeof window.ALAppBridge.selectMotor === "function") {
+            window.ALAppBridge.selectMotor(cid);
+          } else if (typeof window.ALAppBridge.selectCabinet === "function") {
+            window.ALAppBridge.selectCabinet(cid, { source: "ticket" });
+          }
         }
       });
     }
@@ -6261,6 +7404,7 @@
     // 全局键盘自由漫游 (无条件识别物理 e.code，兼容中文输入法 e.key === "Process")
     window.addEventListener("keydown", function (e) {
       if (!sceneApp.snapshot || sceneApp.snapshot.viewMode !== "3d") return;
+      if (dom.gameResultModal && !dom.gameResultModal.hidden) return;
       const active = document.activeElement;
       if (isTypingTarget(active)) return;
 
@@ -6276,7 +7420,9 @@
           code === "KeyE" ||
           code === "KeyF" ||
           code === "KeyM" ||
-          code === "KeyT"
+          code === "KeyT" ||
+          code === "KeyO" ||
+          code === "KeyR"
         ) {
           active.blur();
           focusCanvasHost();
@@ -6285,13 +7431,21 @@
         }
       }
 
+      // Q / E 专用于多级缩小 / 放大当前手持图纸或手持操作票 (不触发镜头旋转)
+      if (code === "KeyQ" || code === "KeyE") {
+        const target = resolveHandheldZoomTarget();
+        if (target) {
+          e.preventDefault();
+          stepHandheldZoom(code === "KeyE" ? 1 : -1, target);
+        }
+        return;
+      }
+
       if (
         code === "KeyW" ||
         code === "KeyA" ||
         code === "KeyS" ||
         code === "KeyD" ||
-        code === "KeyQ" ||
-        code === "KeyE" ||
         code === "ArrowUp" ||
         code === "ArrowDown" ||
         code === "ArrowLeft" ||
@@ -6329,6 +7483,23 @@
         return;
       }
 
+      if (code === "KeyO") {
+        e.preventDefault();
+        toggleTicket();
+        return;
+      }
+
+      // R 键仅在正对报警柜时就地复位该柜，严禁全局一键清屏
+      if (code === "KeyR") {
+        const ptId = sceneApp.localAlarmPointId || sceneApp.localAlarmCabId;
+        if (ptId && window.ALAppBridge && typeof window.ALAppBridge.resetPointAlarm === "function") {
+          e.preventDefault();
+          e.stopPropagation();
+          window.ALAppBridge.resetPointAlarm(ptId);
+        }
+        return;
+      }
+
       if (code === "KeyM") {
         if (dom.canvasHost) {
           if (sceneApp.pointerLocked) exitPointerLockIfActive();
@@ -6338,6 +7509,19 @@
       }
 
       if (code === "Escape") {
+        if (sceneApp.ticket.mode === "zoomed") {
+          setTicketState("half");
+          return;
+        }
+        if (sceneApp.blueprint.open && sceneApp.blueprint.zoomed) {
+          setBlueprintState(true, false);
+          return;
+        }
+        if (sceneApp.ticket.mode !== "hidden") {
+          setTicketState("hidden");
+          focusCanvasHost();
+          return;
+        }
         if (sceneApp.blueprint.open) {
           setBlueprintState(false, false);
           focusCanvasHost();
@@ -6452,13 +7636,40 @@
       return {
         open: sceneApp.blueprint.open,
         zoomed: sceneApp.blueprint.zoomed,
+        zoomLevel: sceneApp.blueprint.zoomLevel,
+        zoomPct: getZoomSpec(sceneApp.blueprint.zoomLevel).pct,
         mode: !sceneApp.blueprint.open
           ? "closed"
           : sceneApp.blueprint.zoomed
           ? "zoomed"
           : "half",
-        playerCabId: sceneApp.blueprint.playerCabId
+        playerCabId: sceneApp.blueprint.playerCabId,
+        selectedMotorId: sceneApp.blueprint.selectedMotorId
       };
+    },
+    setTicketState: function (mode) {
+      return setTicketState(mode);
+    },
+    getTicketState: function () {
+      return getTicketState();
+    },
+    toggleTicket: function () {
+      return toggleTicket();
+    },
+    stepHandheldZoom: function (delta, which) {
+      return stepHandheldZoom(delta, which);
+    },
+    getHandheldZoom: function () {
+      return getHandheldZoom();
+    },
+    isAlarmActive: function () {
+      return sceneApp.alarmingCabIds.length > 0;
+    },
+    getAlarmingCabinets: function () {
+      return sceneApp.alarmingCabIds.slice();
+    },
+    getLocalAlarmPoint: function () {
+      return sceneApp.localAlarmPointId;
     },
     getAimedHotspot: function () {
       return sceneApp.aimedHotspot;

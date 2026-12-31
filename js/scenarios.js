@@ -12,8 +12,8 @@
     {
       id: "chk_c013_restart",
       group: "变频「一带二」空压机应急操作 (Excel表)",
-      title: "当前实况应急重起：C01.3 跳闸后由 2#变频器 G19 软起恢复",
-      desc: "从工厂当前实况（C01.1、C01.3 同时运行，C01.2 备用）出发：模拟 C01.3 非电气原因跳闸后，核对 G17/G19/2#变频无告警，合上 G19 软起恢复 C01.3（对应 Excel表第 4-5 行）。",
+      title: "当前实况应急重起：C01.3 跳闸后合 G19 待命并由中控远程启动恢复",
+      desc: "从工厂当前实况（C01.1、C01.3 同时运行，C01.2 备用）出发：模拟 C01.3 非电气跳闸后，核对 G17/G19 无告警及 BH04/BH05 在工作位，合上 G19 使 2#变频器输入带电待命，最后由中控室点击 C01.3 执行 Start 远程软起切入 G17 工频运行。",
       initState: function (engine) {
         return engine.createPresetState("normal");
       },
@@ -30,18 +30,43 @@
         {
           cabId: "G17",
           kind: "check",
-          text: "检查 III段 G17 柜、G19 柜及 2#变频柜无告警",
+          text: "检查 III段 G17 柜、G19 柜及 2#变频柜无告警，确认 G17、G19 手车在工作位且接地刀在分位",
           check: function (s) {
-            return s.cabinets.G19.truck === "work";
+            return (
+              s.cabinets.G17.truck === "work" &&
+              s.cabinets.G17.earth === "open" &&
+              s.cabinets.G19.truck === "work" &&
+              s.cabinets.G19.earth === "open"
+            );
+          }
+        },
+        {
+          cabId: "BH05",
+          kind: "check",
+          text: "确认 2#VSI 隔离柜 BH04 与切换出线柜 BH05 手车均在工作位",
+          check: function (s) {
+            return s.cabinets.BH04.truck === "work" && s.cabinets.BH05.truck === "work";
           }
         },
         {
           cabId: "G19",
           kind: "action",
-          text: "操作 G19 柜合闸，由 2#变频器软起 C01.3 并同期切入 G17 工频运行",
+          text: "合上 2#变频进线柜 G19 开关，使 2#中压变频器输入带电待命",
           action: { type: "breaker", cabId: "G19", target: "closed" },
           check: function (s, d) {
-            return s.cabinets.G17.breaker === "closed" && d.motors.C01_3.running;
+            return s.cabinets.G19.breaker === "closed" || d.motors.C01_3.running;
+          }
+        },
+        {
+          cabId: "C01_3",
+          kind: "action",
+          text: "中控室点击压缩机 C01.3 -> Start 远程启动，由 2#变频器软起至 50Hz 同期合上 G17 工频开关",
+          action: { type: "dcsMotor", motorId: "C01_3", op: "start" },
+          check: function (s, d) {
+            return (
+              (s.cabinets.G17.breaker === "closed" && d.motors.C01_3.running) ||
+              d.motors.C01_3.mode === "vsi_run"
+            );
           }
         }
       ]
@@ -50,8 +75,8 @@
     {
       id: "chk_standby_switchover",
       group: "变频「一带二」空压机应急操作 (Excel表)",
-      title: "当前实况无扰倒机：倒 2选1 钥匙起备机 C01.2，停 C01.3 转备用",
-      desc: "从当前实况（C01.1、C01.3 运行，C01.2 备用，1#变频器钥匙在 I段 G04）出发：将 2选1 钥匙从 G04 倒至 II段 G12，软起备用机 C01.2 短时三机并列，再分断 G17 停运 C01.3 转为备用。",
+      title: "当前实况无扰倒机：倒 2选1 钥匙 + 中控远程启动 C01.2，停 C01.3 转备用",
+      desc: "从当前实况（C01.1、C01.3 运行，C01.2 备用，1#变频器钥匙在 I段 G04）出发：将 2选1 钥匙从 G04 倒至 II段 G12，核对 G04/G12 接地刀均在分位及 BH01/BH03 在工作位，合上 G12 待命后由中控室远程启动 C01.2，再分断 G17 停运 C01.3 转为备用。",
       initState: function (engine) {
         return engine.createPresetState("normal");
       },
@@ -85,6 +110,19 @@
         },
         {
           cabId: "G12",
+          kind: "check",
+          text: "确认 G04 (AH04) 与 G12 (AH12) 接地刀闸均在分位，且工频柜 G11 手车在工作位分闸",
+          check: function (s) {
+            return (
+              s.cabinets.G04.earth === "open" &&
+              s.cabinets.G12.earth === "open" &&
+              s.cabinets.G11.truck === "work" &&
+              s.cabinets.G11.earth === "open"
+            );
+          }
+        },
+        {
+          cabId: "G12",
           kind: "action",
           text: "将 G12 手车摇至工作位",
           action: { type: "truck", cabId: "G12", target: "work" },
@@ -93,12 +131,32 @@
           }
         },
         {
+          cabId: "BH03",
+          kind: "check",
+          text: "确认 1#VSI 隔离柜 BH01 与切换出线柜 BH03 手车均在工作位",
+          check: function (s) {
+            return s.cabinets.BH01.truck === "work" && s.cabinets.BH03.truck === "work";
+          }
+        },
+        {
           cabId: "G12",
           kind: "action",
-          text: "合上 G12 开关，由 1#变频器软起备机 C01.2 切入 G11 工频（进入三机短时并列）",
+          text: "合上 G12 开关，使 1#中压变频器输入带电待命",
           action: { type: "breaker", cabId: "G12", target: "closed" },
           check: function (s, d) {
-            return s.cabinets.G11.breaker === "closed" && d.motors.C01_2.running;
+            return s.cabinets.G12.breaker === "closed" || d.motors.C01_2.running;
+          }
+        },
+        {
+          cabId: "C01_2",
+          kind: "action",
+          text: "中控室点击压缩机 C01.2 -> Start 远程启动，软起至 50Hz 同期切入 G11 工频（进入三机短时并列）",
+          action: { type: "dcsMotor", motorId: "C01_2", op: "start" },
+          check: function (s, d) {
+            return (
+              (s.cabinets.G11.breaker === "closed" && d.motors.C01_2.running) ||
+              d.motors.C01_2.mode === "vsi_run"
+            );
           }
         },
         {
@@ -116,8 +174,8 @@
     {
       id: "chk_c012_key_swap",
       group: "变频「一带二」空压机应急操作 (Excel表)",
-      title: "Excel工况：C01.1+C01.2 同运时 C01.2 跳闸重起 (需倒 2选1 钥匙)",
-      desc: "Excel表第 8-16 行工况：当采用 C01.1、C01.2 同时运行（C01.3 备用）且 1#变频器停在 I段 G04 备用时，模拟 C01.2 跳闸后倒换 2选1 钥匙至 G12 软起恢复 C01.2。",
+      title: "Excel工况：C01.1+C01.2 同运时 C01.2 跳闸重起 (倒 2选1 钥匙 + 中控启动)",
+      desc: "Excel表第 8-16 行工况：C01.1、C01.2 同运且 1#变频器停在 I段 G04 备用时，模拟 C01.2 跳闸后倒换 2选1 钥匙至 G12，核对双柜地刀分位及 BH01/BH03 工作位，合上 G12 待命后由中控室远程启动 C01.2。",
       initState: function (engine) {
         return engine.createPresetState("normal_12");
       },
@@ -161,8 +219,8 @@
           cabId: "G11",
           kind: "check",
           text: "检查 II段 G11 柜综保、G12 柜综保及 1#变频器面板无报警",
-          check: function () {
-            return true;
+          check: function (s) {
+            return s.cabinets.G11.truck === "work" && s.cabinets.G11.earth === "open";
           }
         },
         {
@@ -177,9 +235,13 @@
         {
           cabId: "G12",
           kind: "check",
-          text: "检查 G12 柜断路器开关确认在分位",
+          text: "确认 G12 断路器在分位，且 G04 (AH04) 与 G12 (AH12) 接地刀闸均在分位",
           check: function (s) {
-            return s.cabinets.G12.breaker === "open";
+            return (
+              s.cabinets.G12.breaker === "open" &&
+              s.cabinets.G04.earth === "open" &&
+              s.cabinets.G12.earth === "open"
+            );
           }
         },
         {
@@ -192,12 +254,32 @@
           }
         },
         {
+          cabId: "BH03",
+          kind: "check",
+          text: "确认 1#VSI 隔离柜 BH01 与切换出线柜 BH03 手车均在工作位",
+          check: function (s) {
+            return s.cabinets.BH01.truck === "work" && s.cabinets.BH03.truck === "work";
+          }
+        },
+        {
           cabId: "G12",
           kind: "action",
-          text: "将 G12 柜手动合闸，由 1#变频器软起 C01.2 并同期切入 G11 工频运行",
+          text: "合上 G12 开关，使 1#中压变频器输入带电待命",
           action: { type: "breaker", cabId: "G12", target: "closed" },
           check: function (s, d) {
-            return s.cabinets.G11.breaker === "closed" && d.motors.C01_2.running;
+            return s.cabinets.G12.breaker === "closed" || d.motors.C01_2.running;
+          }
+        },
+        {
+          cabId: "C01_2",
+          kind: "action",
+          text: "中控室点击压缩机 C01.2 -> Start 远程启动，软起至 50Hz 同期切入 G11 工频运行",
+          action: { type: "dcsMotor", motorId: "C01_2", op: "start" },
+          check: function (s, d) {
+            return (
+              (s.cabinets.G11.breaker === "closed" && d.motors.C01_2.running) ||
+              d.motors.C01_2.mode === "vsi_run"
+            );
           }
         }
       ]
@@ -206,8 +288,8 @@
     {
       id: "chk_c011_key_swap",
       group: "变频「一带二」空压机应急操作 (Excel表)",
-      title: "Excel工况：C01.1+C01.2 同运时 C01.1 跳闸重起 (需倒 2选1 钥匙)",
-      desc: "Excel表第 19-27 行跨段工况：C01.1、C01.2 同时运行、C01.3 备用，且 1#变频器停在 II段 G12 备用；模拟 C01.1 非电气跳闸后，从 G12 摇出取匙解锁 I段 G04 重起 C01.1。",
+      title: "Excel工况：C01.1+C01.2 同运时 C01.1 跳闸重起 (倒 2选1 钥匙 + 中控启动)",
+      desc: "Excel表第 19-27 行跨段工况：C01.1、C01.2 同运且 1#变频器停在 II段 G12 备用；模拟 C01.1 跳闸后从 G12 取匙解锁 I段 G04，核对双柜地刀分位及 BH01/BH02 工作位，合上 G04 待命后由中控室远程启动 C01.1。",
       initState: function (engine) {
         const s = engine.createPresetState("normal_12");
         s.vsi1KeyHolder = "G12";
@@ -257,8 +339,8 @@
           cabId: "G03",
           kind: "check",
           text: "检查 I段 G03 柜综保、G04 柜综保及 1#变频器面板无报警",
-          check: function () {
-            return true;
+          check: function (s) {
+            return s.cabinets.G03.truck === "work" && s.cabinets.G03.earth === "open";
           }
         },
         {
@@ -272,20 +354,52 @@
         },
         {
           cabId: "G04",
+          kind: "check",
+          text: "确认 G04 断路器在分位，且 G04 (AH04) 与 G12 (AH12) 接地刀闸均在分位",
+          check: function (s) {
+            return (
+              s.cabinets.G04.breaker === "open" &&
+              s.cabinets.G04.earth === "open" &&
+              s.cabinets.G12.earth === "open"
+            );
+          }
+        },
+        {
+          cabId: "G04",
           kind: "action",
-          text: "确认 G04 开关在分位后，将 G04 手车摇至工作位（修正原Excel第26行笔误）",
+          text: "将 G04 手车摇至工作位（修正原Excel第26行笔误）",
           action: { type: "truck", cabId: "G04", target: "work" },
           check: function (s) {
             return s.cabinets.G04.truck === "work";
           }
         },
         {
+          cabId: "BH02",
+          kind: "check",
+          text: "确认 1#VSI 隔离柜 BH01 与切换出线柜 BH02 手车均在工作位",
+          check: function (s) {
+            return s.cabinets.BH01.truck === "work" && s.cabinets.BH02.truck === "work";
+          }
+        },
+        {
           cabId: "G04",
           kind: "action",
-          text: "将 G04 柜手动合闸，软起 C01.1 并同期切入 G03 工频运行",
+          text: "合上 G04 开关，使 1#中压变频器输入带电待命",
           action: { type: "breaker", cabId: "G04", target: "closed" },
           check: function (s, d) {
-            return s.cabinets.G03.breaker === "closed" && d.motors.C01_1.running;
+            return s.cabinets.G04.breaker === "closed" || d.motors.C01_1.running;
+          }
+        },
+        {
+          cabId: "C01_1",
+          kind: "action",
+          text: "中控室点击压缩机 C01.1 -> Start 远程启动，软起至 50Hz 同期切入 G03 工频运行",
+          action: { type: "dcsMotor", motorId: "C01_1", op: "start" },
+          check: function (s, d) {
+            return (
+              (s.cabinets.G03.breaker === "closed" && d.motors.C01_1.running) ||
+              d.motors.C01_1.mode === "vsi_run"
+            );
           }
         }
       ]
@@ -295,7 +409,7 @@
       id: "chk_c012_direct_vsi",
       group: "变频「一带二」空压机应急操作 (Excel表)",
       title: "Excel工况：C01.1+C01.2 同运时 C01.2 跳闸重起 (变频已在 G12 备用)",
-      desc: "Excel表第 6-7 行工况：C01.1、C01.2 同时运行、C01.3 备用，且 1#变频器钥匙与手车已停在 II段 G12 工作位热备；模拟 C01.2 跳闸后直接合 G12 重起。",
+      desc: "Excel表第 6-7 行工况：C01.1、C01.2 同运且 1#变频器钥匙与手车已停在 II段 G12 工作位热备；模拟 C01.2 跳闸后，核对双柜地刀分位与 BH01/BH03 工作位，合上 G12 待命并由中控室远程启动 C01.2。",
       initState: function (engine) {
         const s = engine.createPresetState("normal_12");
         s.vsi1KeyHolder = "G12";
@@ -315,20 +429,46 @@
           }
         },
         {
-          cabId: "G11",
+          cabId: "G12",
           kind: "check",
-          text: "检查 G11 柜综保、G12 柜综保及 1#变频器面板无报警（G12 已在工作位热备）",
+          text: "检查 G11/G12 综保无报警，确认 G12 已在工作位且 G04 与 G12 接地刀闸均在分位",
           check: function (s) {
-            return s.cabinets.G12.truck === "work";
+            return (
+              s.cabinets.G12.truck === "work" &&
+              s.cabinets.G04.earth === "open" &&
+              s.cabinets.G12.earth === "open" &&
+              s.cabinets.G11.truck === "work" &&
+              s.cabinets.G11.earth === "open"
+            );
+          }
+        },
+        {
+          cabId: "BH03",
+          kind: "check",
+          text: "确认 1#VSI 隔离柜 BH01 与切换出线柜 BH03 手车均在工作位",
+          check: function (s) {
+            return s.cabinets.BH01.truck === "work" && s.cabinets.BH03.truck === "work";
           }
         },
         {
           cabId: "G12",
           kind: "action",
-          text: "将 G12 柜手动操作合闸，启动 1#变频器软起 C01.2",
+          text: "合上 G12 开关，使 1#中压变频器输入带电待命",
           action: { type: "breaker", cabId: "G12", target: "closed" },
           check: function (s, d) {
-            return s.cabinets.G11.breaker === "closed" && d.motors.C01_2.running;
+            return s.cabinets.G12.breaker === "closed" || d.motors.C01_2.running;
+          }
+        },
+        {
+          cabId: "C01_2",
+          kind: "action",
+          text: "中控室点击压缩机 C01.2 -> Start 远程启动，软起至 50Hz 同期切入 G11 工频运行",
+          action: { type: "dcsMotor", motorId: "C01_2", op: "start" },
+          check: function (s, d) {
+            return (
+              (s.cabinets.G11.breaker === "closed" && d.motors.C01_2.running) ||
+              d.motors.C01_2.mode === "vsi_run"
+            );
           }
         }
       ]

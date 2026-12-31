@@ -1,5 +1,11 @@
 {
   "name": "plant-electricity",
   "compatibility_date": "2026-12-28",
-  "pages_build_output_dir": "."
+  "pages_build_output_dir": ".",
+  "kv_namespaces": [
+    {
+      "binding": "PLANT_STATE_KV",
+      "id": "d133df70854c4013b1af7a3deae05cf5"
+    }
+  ]
 }

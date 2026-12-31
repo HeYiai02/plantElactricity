@@ -15,6 +15,18 @@
     SRC3: "G22"
   };
 
+  const MOTOR_TO_CABINET = {
+    C01_1: "G03",
+    C01_2: "G11",
+    C01_3: "G17"
+  };
+
+  const CABINET_TO_MOTOR = {
+    G03: "C01_1",
+    G11: "C01_2",
+    G17: "C01_3"
+  };
+
   const CABINET_TO_SOURCE = {
     G01: "SRC1",
     G08: "SRC2",
@@ -750,21 +762,6 @@
         collidable: false
       },
       {
-        id: "ac_near_g01",
-        kind: "precision_ac",
-        label: "1# 工业精密空调 + EA排风风管",
-        sublabel: "恒温除湿 23.5°C",
-        x: -2.25,
-        y: 0,
-        z: 12.75,
-        width: 0.95,
-        height: 2.15,
-        depth: 1.25,
-        rotationY: Math.PI / 2,
-        linkedCabId: null,
-        collidable: true
-      },
-      {
         id: "ac_far_york",
         kind: "precision_ac",
         label: "2# YORK 工业精密空调",
@@ -812,7 +809,7 @@
       {
         id: "sld_wallboards_far",
         kind: "sld_wallboard",
-        label: "S19 全站 10kV / 0.4kV 一次系统图挂图",
+        label: "全站 10kV / 0.4kV 一次系统图挂图",
         sublabel: "PIX-09504-SLD 现场核对图板与消火栓",
         x: -0.35,
         y: 1.25,
@@ -962,7 +959,34 @@
   function resolvePhysicalCabId(cabId) {
     if (!cabId) return null;
     if (SOURCE_TO_CABINET[cabId]) return SOURCE_TO_CABINET[cabId];
+    if (MOTOR_TO_CABINET[cabId]) return MOTOR_TO_CABINET[cabId];
     return placementById[cabId] ? cabId : null;
+  }
+
+  /**
+   * 查询某面 3D 开关柜自身或其直连空压机/进线市电点位的独立声光报警状态
+   */
+  function getCabinetAlarm(cabId, alarmPoints) {
+    if (!cabId) return null;
+    if (placementList.length === 0) rebuildSpatialIndex();
+    const physId = resolvePhysicalCabId(cabId) || cabId;
+    let pts = alarmPoints;
+    if (!pts && window.ALAppBridge) {
+      if (typeof window.ALAppBridge.getAlarmPoints === "function") {
+        pts = window.ALAppBridge.getAlarmPoints();
+      } else if (typeof window.ALAppBridge.getSnapshot === "function") {
+        const snap = window.ALAppBridge.getSnapshot();
+        pts = snap && snap.alarm ? snap.alarm.points : null;
+      }
+    }
+    if (!pts) return null;
+    if (pts[physId]) return pts[physId];
+    if (pts[cabId]) return pts[cabId];
+    const pairedMotor = CABINET_TO_MOTOR[physId];
+    if (pairedMotor && pts[pairedMotor]) return pts[pairedMotor];
+    const pairedSource = CABINET_TO_SOURCE[physId];
+    if (pairedSource && pts[pairedSource]) return pts[pairedSource];
+    return null;
   }
 
   function getRoomConfig() {
@@ -2070,6 +2094,11 @@
         ? derived.motors[meta.targetMotor].mode
         : null;
 
+    const cabAlarm = getCabinetAlarm(
+      physId,
+      ctx.alarmPoints || (ctx.alarm && ctx.alarm.points)
+    );
+
     return {
       cabId: physId,
       code: meta.code,
@@ -2077,6 +2106,11 @@
       drawingCode: meta.drawingCode,
       switchNumber: SWITCH_NUMBERS[physId] || null,
       panelTemplate: panelTemplate,
+      alarmActive: Boolean(cabAlarm),
+      alarmMessage: cabAlarm ? cabAlarm.message : "",
+      alarmPointId: cabAlarm ? cabAlarm.pointId : null,
+      alarmLabel: cabAlarm ? cabAlarm.label || meta.code : meta.code,
+      alarmCount: cabAlarm ? cabAlarm.count || 1 : 0,
       topHeaderLeft: TOP_HEADER_LEFT[physId] || headerText,
       middleNameplate: {
         line1: meta.drawingCode,
@@ -2370,30 +2404,55 @@
     }
   }
 
-  function getCabinetControls(cabId, state, derived) {
+  function getCabinetControls(cabId, state, derived, context) {
     ensureDoorsInit();
     const catalog = window.ALTopology.CABINET_CATALOG;
     const physId = resolvePhysicalCabId(cabId) || cabId;
     const meta = catalog[physId];
     if (!meta) return null;
 
-    const vis = getCabinetVisualState(physId, state, derived);
+    const vis = getCabinetVisualState(physId, state, derived, context);
     const cab = state.cabinets[physId];
     const controls = [];
     const badges = [meta.section, vis.stateBadgeText];
+    if (vis.alarmActive) badges.unshift("声光报警待复归");
     if (vis.switchNumber) badges.push(vis.switchNumber);
     if (meta.hasBreaker) badges.push("计数 " + vis.opsCountText);
     if (vis.cvdLive) badges.push("CVD9-Q 带电亮");
     if (vis.doorOpen) badges.push("前柜门已开");
 
+    if (vis.alarmActive) {
+      controls.push({
+        id: "alarm_reset",
+        label: "本柜声光报警",
+        valueText: "告警闪烁中 (" + vis.alarmLabel + ")",
+        tone: "live",
+        buttonText: "就地复位 " + vis.alarmLabel,
+        disabled: false,
+        action: {
+          type: "resetPointAlarm",
+          pointId: vis.alarmPointId || physId
+        }
+      });
+    }
+
     if (meta.hasBreaker) {
       const isClosed = cab.breaker === "closed";
+      const isRemoteCloseOnly = Boolean(meta.remoteCloseOnly || meta.kind === "motor_dol");
       controls.push({
         id: "breaker",
         label: "断路器开关",
-        valueText: isClosed ? "合闸位" : "分闸位",
-        tone: isClosed ? "live" : "open",
-        buttonText: isClosed ? "执行分闸" : "执行合闸",
+        valueText: isClosed
+          ? "合闸位"
+          : isRemoteCloseOnly
+          ? "分闸位 (中控远操合闸)"
+          : "分闸位",
+        tone: isClosed ? "live" : isRemoteCloseOnly ? "warn" : "open",
+        buttonText: isClosed
+          ? "执行分闸"
+          : isRemoteCloseOnly
+          ? "就地合闸(中控闭锁)"
+          : "执行合闸",
         disabled: Boolean(meta.decommissioned),
         action: {
           type: "breaker",
@@ -2702,9 +2761,12 @@
     }
 
     const stepNum = activeStep.index + 1;
+    const isMotorStep = Boolean(MOTOR_TO_CABINET[activeStep.cabId]);
     const primaryButtonText =
       activeStep.kind === "check"
         ? "核对无误，确认第 " + stepNum + " 步"
+        : isMotorStep
+        ? "执行第 " + stepNum + " 步: 中控启动 " + activeStep.cabId.replace("_", ".")
         : "执行第 " + stepNum + " 步: 操作 " + (physId || activeStep.cabId);
 
     return {
@@ -2787,7 +2849,7 @@
    * - earth: 下门右下 ESW-1208 接地刀闸操作轴孔
    * - groundWire: 进线柜下门临时高压接地线挂接耳
    */
-  function getCabinetHotspots(cabId, state, derived) {
+  function getCabinetHotspots(cabId, state, derived, context) {
     ensureDoorsInit();
     if (placementList.length === 0) rebuildSpatialIndex();
 
@@ -2798,7 +2860,7 @@
     if (!meta || !placement || !state || !state.cabinets[physId]) return [];
 
     const cab = state.cabinets[physId];
-    const vis = getCabinetVisualState(physId, state, derived);
+    const vis = getCabinetVisualState(physId, state, derived, context);
     const w = placement.dimensions.width;
     const d = placement.dimensions.depth;
     const isLv = vis.panelTemplate === "lv_acb";
@@ -2810,6 +2872,69 @@
     const codeLabel = SITE_CODES[physId] ? SITE_CODES[physId] + "(" + meta.code + ")" : meta.code;
 
     const list = [];
+
+    // 0. 本柜独立声光报警就地物理 [R] 复归按钮热点 (仅当 vis.alarmActive === true 时激活挂载，零包围盒重叠)
+    if (vis.alarmActive) {
+      let rx = -0.2726;
+      let ry = 2.0288;
+      let rz = frontZ + 0.022;
+      let rw = 0.13;
+      let rh = 0.12;
+      let rd = 0.065;
+      let resetPartLabel = "综保 [R] 告警复归键";
+
+      if (vis.panelTemplate === "pix_motor") {
+        rx = 0.1326;
+        ry = 1.9885;
+      } else if (
+        vis.panelTemplate === "pix_pt" ||
+        vis.panelTemplate === "pix_iso" ||
+        vis.panelTemplate === "pix_vsi_out"
+      ) {
+        rx = 0.195;
+        ry = 1.835;
+        rz = frontZ + 0.014;
+        rw = 0.11;
+        rh = 0.10;
+        rd = 0.055;
+        resetPartLabel = "柜面告警复归钮 [R]";
+      } else if (isLv) {
+        rx = 0.0;
+        ry = 1.94;
+        rz = frontZ + 0.014;
+        rw = 0.20;
+        rh = 0.13;
+        rd = 0.055;
+        resetPartLabel = "柜面告警复归钮 [R]";
+      }
+
+      const resetTargetId = vis.alarmPointId || physId;
+      const resetActTxt = "点击按 [R] 复归键就地复位 " + vis.alarmLabel + " 报警";
+
+      list.push({
+        cabId: physId,
+        partId: "alarmReset",
+        priority: 10,
+        attachTo: "root",
+        localPos: {
+          x: Number(rx.toFixed(4)),
+          y: Number(ry.toFixed(4)),
+          z: Number(rz.toFixed(4))
+        },
+        doorLocalPos: null,
+        size: { width: rw, height: rh, depth: rd },
+        partLabel: resetPartLabel,
+        stateText: "声光报警待复归",
+        actionText: resetActTxt,
+        tooltip: codeLabel + " · " + resetActTxt,
+        tone: "live",
+        disabled: false,
+        action: {
+          type: "resetPointAlarm",
+          pointId: resetTargetId
+        }
+      });
+    }
 
     // 1. 带锁 OPEN / 0 / CLOSE 断路器分合闸手枪柄旋钮 (上部低压继电室门，或 0.4kV ACB 面板)
     if (meta.hasBreaker) {
@@ -2844,11 +2969,14 @@
       }
 
       const swTitle = "分合闸旋钮" + (vis.switchNumber ? " (" + vis.switchNumber + ")" : "");
+      const isRemoteCloseOnly = Boolean(meta.remoteCloseOnly || meta.kind === "motor_dol");
       const stTxt = isClosed ? "合闸位 CLOSE" : "分闸位 OPEN";
       const actTxt = meta.decommissioned
         ? "退运闭锁禁合"
         : isClosed
         ? "点击旋至 OPEN 分闸"
+        : isRemoteCloseOnly
+        ? "中控室远程合闸(就地合闸闭锁)"
         : "点击旋至 CLOSE 合闸";
 
       list.push({
@@ -2862,7 +2990,7 @@
         stateText: stTxt,
         actionText: actTxt,
         tooltip: codeLabel + " " + swTitle + " [" + stTxt + "] · " + actTxt,
-        tone: meta.decommissioned ? "dead" : isClosed ? "live" : "open",
+        tone: meta.decommissioned ? "dead" : isClosed ? "live" : isRemoteCloseOnly ? "warn" : "open",
         disabled: Boolean(meta.decommissioned),
         action: {
           type: "breaker",
@@ -3205,7 +3333,9 @@
       return { ok: false, msg: "未获取到当前配电状态。", level: "error" };
     }
 
-    const hotspots = getCabinetHotspots(physId, snap.state, snap.derived);
+    const hotspots = getCabinetHotspots(physId, snap.state, snap.derived, {
+      alarmPoints: snap.alarm ? snap.alarm.points : null
+    });
     let targetHotspot = null;
     for (let i = 0; i < hotspots.length; i++) {
       if (hotspots[i].partId === partId) {
@@ -3244,9 +3374,11 @@
     isCabinetWithinReach: isCabinetWithinReach,
     getNearestCabinetId: getNearestCabinetId,
     getNearbyCabinetIds: getNearbyCabinetIds,
+    getCabinetAlarm: getCabinetAlarm,
     getCabinetVisualState: getCabinetVisualState,
     getCabinetControls: getCabinetControls,
     getCabinetHotspots: getCabinetHotspots,
+    getInteractiveHotspots: getCabinetHotspots,
     executeCabinetHotspot: executeCabinetHotspot,
     getPlayerInventory: getPlayerInventory,
     getGuidedNavigation: getGuidedNavigation,

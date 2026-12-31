@@ -662,6 +662,59 @@
   }
 
   /**
+   * 点位独立声光报警红闪边框与右上角 "! 报警" 红徽章 (仅该点位报警时渲染)
+   */
+  function drawPointAlarmOverlay(g, x, y, w, h, isPill) {
+    const alarmG = el("g", { class: "sld-point-alarm" });
+    alarmG.appendChild(
+      el("rect", {
+        class: "sld-alarm-ring",
+        x: x - 3,
+        y: y - 3,
+        width: w + 6,
+        height: h + 6,
+        rx: isPill ? 35 : 7,
+        fill: "none",
+        stroke: "#dc2626",
+        "stroke-width": 2.8
+      })
+    );
+    const bw = 38;
+    const bh = 14;
+    const bx = x + w - bw + 3;
+    const by = Math.max(2, y - 11);
+    const badge = el("g", { class: "sld-alarm-badge" });
+    badge.appendChild(
+      el("rect", {
+        x: bx,
+        y: by,
+        width: bw,
+        height: bh,
+        rx: 3,
+        fill: "#dc2626",
+        stroke: "#ffffff",
+        "stroke-width": 1
+      })
+    );
+    badge.appendChild(
+      el(
+        "text",
+        {
+          x: bx + bw / 2,
+          y: by + 10.2,
+          "text-anchor": "middle",
+          "font-size": "8.8",
+          "font-weight": "700",
+          fill: "#ffffff"
+        },
+        "! 报警"
+      )
+    );
+    alarmG.appendChild(badge);
+    g.appendChild(alarmG);
+  }
+
+  /**
    * 绘制带标准 IEC 电气图标的 2D 开关柜节点 (严格红=带电 / 灰=不带电，无文字挤压冲突)
    */
   function drawCabinetNode(svg, opts) {
@@ -670,11 +723,12 @@
         "sld-node" +
         (opts.selected ? " is-selected" : "") +
         (opts.highlighted ? " is-target" : "") +
-        (opts.isPlayerHere ? " is-player-here" : ""),
+        (opts.isPlayerHere ? " is-player-here" : "") +
+        (opts.isAlarming ? " is-alarming" : ""),
       "data-cab-id": opts.id,
       tabindex: "0",
       role: "button",
-      "aria-label": opts.code + " " + opts.title
+      "aria-label": opts.code + " " + opts.title + (opts.isAlarming ? " (报警中)" : "")
     });
 
     const x = opts.cx - opts.w / 2;
@@ -760,6 +814,9 @@
       if (opts.isPlayerHere) {
         drawPlayerLocationBadge(g, x, y, opts.w, opts.h);
       }
+      if (opts.isAlarming) {
+        drawPointAlarmOverlay(g, x, y, opts.w, opts.h, false);
+      }
       svg.appendChild(g);
       return;
     }
@@ -838,20 +895,24 @@
     if (opts.isPlayerHere) {
       drawPlayerLocationBadge(g, x, y, opts.w, opts.h);
     }
+    if (opts.isAlarming) {
+      drawPointAlarmOverlay(g, x, y, opts.w, opts.h, false);
+    }
 
     svg.appendChild(g);
   }
 
-  function drawSourceNode(svg, id, cx, cy, label, live, selected, highlighted) {
+  function drawSourceNode(svg, id, cx, cy, label, live, selected, highlighted, isAlarming) {
     const g = el("g", {
       class:
         "sld-node" +
         (selected ? " is-selected" : "") +
-        (highlighted ? " is-target" : ""),
+        (highlighted ? " is-target" : "") +
+        (isAlarming ? " is-alarming" : ""),
       "data-cab-id": id,
       tabindex: "0",
       role: "button",
-      "aria-label": label
+      "aria-label": label + (isAlarming ? " (报警中)" : "")
     });
     const w = 132;
     const h = 42;
@@ -896,13 +957,30 @@
         live ? "市电正常 10.2kV" : "市电失压 (<25%)"
       )
     );
+    if (isAlarming) {
+      drawPointAlarmOverlay(g, cx - w / 2, cy - h / 2, w, h, false);
+    }
     svg.appendChild(g);
   }
 
-  function drawMotorUnit(svg, cx, cy, code, subLabel, motorState, standbyReady) {
-    const g = el("g", {});
-    const w = 128;
-    const h = 58;
+  function drawMotorUnit(svg, motorId, cx, cy, code, subLabel, motorState, standbyReady, opts) {
+    const motorNum = motorId === "C01_1" ? "1#" : motorId === "C01_2" ? "2#" : "3#";
+    const isSelected = Boolean(opts && opts.selected);
+    const isTarget = Boolean(opts && opts.highlighted);
+    const isAlarming = Boolean(opts && opts.isAlarming);
+    const g = el("g", {
+      class:
+        "sld-node sld-motor-node" +
+        (isSelected ? " is-selected" : "") +
+        (isTarget ? " is-target" : "") +
+        (isAlarming ? " is-alarming" : ""),
+      "data-motor-id": motorId,
+      tabindex: "0",
+      role: "button",
+      "aria-label": motorNum + "空压机 " + code + " 中控室远程启停" + (isAlarming ? " (报警中)" : "")
+    });
+    const w = 136;
+    const h = 64;
     const isRunning = Boolean(motorState.running);
     const stroke = isRunning ? COLORS.live : COLORS.dead;
     const fill = isRunning ? COLORS.liveFill : COLORS.boxFill;
@@ -917,13 +995,30 @@
       statusStr = "变频运行 " + motorState.freq.toFixed(0) + "Hz";
     }
 
+    if (isTarget || isSelected) {
+      g.appendChild(
+        el("rect", {
+          x: cx - w / 2 - 4,
+          y: cy - h / 2 - 4,
+          width: w + 8,
+          height: h + 8,
+          rx: 34,
+          fill: "none",
+          stroke: isTarget ? COLORS.live : COLORS.ink,
+          "stroke-width": isTarget ? 2.4 : 2,
+          "stroke-dasharray": isTarget ? "5 2.5" : null
+        })
+      );
+    }
+
     g.appendChild(
       el("rect", {
+        class: "node-box",
         x: cx - w / 2,
         y: cy - h / 2,
         width: w,
         height: h,
-        rx: 29,
+        rx: 32,
         fill: fill,
         stroke: stroke,
         "stroke-width": isRunning ? 2.2 : 1.4
@@ -934,7 +1029,7 @@
         "text",
         {
           x: cx,
-          y: cy - 8,
+          y: cy - 13,
           "text-anchor": "middle",
           "font-size": "12",
           "font-weight": "700",
@@ -948,9 +1043,9 @@
         "text",
         {
           x: cx,
-          y: cy + 6,
+          y: cy - 1,
           "text-anchor": "middle",
-          "font-size": "10",
+          "font-size": "9.5",
           fill: COLORS.textMuted
         },
         subLabel
@@ -961,7 +1056,7 @@
         "text",
         {
           x: cx,
-          y: cy + 20,
+          y: cy + 12,
           "text-anchor": "middle",
           "font-size": "10.5",
           "font-weight": "700",
@@ -970,6 +1065,23 @@
         statusStr
       )
     );
+    g.appendChild(
+      el(
+        "text",
+        {
+          x: cx,
+          y: cy + 24,
+          "text-anchor": "middle",
+          "font-size": "8.8",
+          "font-weight": "600",
+          fill: COLORS.inkSoft
+        },
+        "点击中控启停"
+      )
+    );
+    if (isAlarming) {
+      drawPointAlarmOverlay(g, cx - w / 2, cy - h / 2, w, h, true);
+    }
     svg.appendChild(g);
   }
 
@@ -1057,8 +1169,13 @@
     }
 
     const sel = uiState && uiState.selectedCabId;
+    const selMotor = (uiState && uiState.selectedMotorId) || null;
     const target = uiState && uiState.targetCabId;
     const playerCab = (uiState && uiState.playerCabId) || null;
+    const alarmPoints = (uiState && uiState.alarmPoints) || null;
+    function hasPointAlarm(id) {
+      return Boolean(alarmPoints && alarmPoints[id]);
+    }
 
     // 三段 10kV 配电分区浅底块
     const zones = [
@@ -1239,14 +1356,65 @@
     const tcnLvLive = derived.lvBus1Live || derived.lvBus2Live;
     drawPolyline(svg, "862,742 908,742", wireColor(tcnLvLive), 2.4, "5 3");
 
-    // 1# VSI 变频一拖二系统 (中心 X=496)
+    // 1# VSI 变频一拖二系统 (中心 X=496)：G11 居左 (cx=629) 垂直直贯 M·C01.2，G12 居右 (cx=725) 跨 G11 接 1#VSI 右侧
     const g04OutLive = b1Live && state.cabinets.G04.truck === "work" && state.cabinets.G04.breaker === "closed";
     const g12OutLive = b2Live && state.cabinets.G12.truck === "work" && state.cabinets.G12.breaker === "closed";
-    drawPolyline(svg, "363,324 363,396 428,396", wireColor(g04OutLive), 2.5);
-    drawPolyline(svg, "629,324 629,396 564,396", wireColor(g12OutLive), 2.5);
+    const g11OutLive = b2Live && state.cabinets.G11.truck === "work" && state.cabinets.G11.breaker === "closed";
+    const vsi1BusLive = derived.vsi1BusLive;
+    const bh03OutLive = vsi1BusLive && state.cabinets.BH03.truck === "work" && state.cabinets.BH03.breaker === "closed";
+    const c2SharedLive = g11OutLive || bh03OutLive;
 
-    // 2选1机械程序锁联锁虚线桥 (Y=350)
-    drawLine(svg, 363, 350, 629, 350, COLORS.dead, 1.5, "4 3");
+    // 先绘制 G11 (x=629) 竖干线，使 G12 出线与 2选1 联锁虚线桥在 x=629 处跳弧清晰置顶
+    drawLine(svg, 629, 324, 629, 593, wireColor(c2SharedLive), 2.6);
+    drawPolyline(svg, "548,568 548,576 629,576", wireColor(c2SharedLive), 2.6);
+    drawJunctionDot(svg, 629, 576, c2SharedLive);
+
+    // G04 -> 1# VSI 左侧
+    drawPolyline(svg, "363,324 363,396 428,396", wireColor(g04OutLive), 2.5);
+
+    // G12 (x=725) -> 1# VSI 右侧 (564,396)，在跨越 G11 竖干线 (629,396) 处绘制标准 IEC 跨线绝缘跳弧
+    drawPolyline(svg, "725,324 725,396 637,396", wireColor(g12OutLive), 2.5);
+    drawLine(svg, 621, 396, 564, 396, wireColor(g12OutLive), 2.5);
+    svg.appendChild(
+      el("path", {
+        d: "M621 396 A8 8 0 0 1 637 396",
+        fill: "none",
+        stroke: "#fafcfe",
+        "stroke-width": 5.5,
+        "stroke-linecap": "round"
+      })
+    );
+    svg.appendChild(
+      el("path", {
+        d: "M621 396 A8 8 0 0 1 637 396",
+        fill: "none",
+        stroke: wireColor(g12OutLive),
+        "stroke-width": 2.5,
+        "stroke-linecap": "round"
+      })
+    );
+
+    // 2选1机械程序锁联锁虚线桥 (Y=350，从 G04 x=363 延伸至 G12 x=725，在 x=629 处干净避让 G11 竖干线)
+    drawLine(svg, 363, 350, 621, 350, COLORS.dead, 1.5, "4 3");
+    drawLine(svg, 637, 350, 725, 350, COLORS.dead, 1.5, "4 3");
+    svg.appendChild(
+      el("path", {
+        d: "M621 350 A8 8 0 0 1 637 350",
+        fill: "none",
+        stroke: "#fafcfe",
+        "stroke-width": 4.2,
+        "stroke-linecap": "round"
+      })
+    );
+    svg.appendChild(
+      el("path", {
+        d: "M621 350 A8 8 0 0 1 637 350",
+        fill: "none",
+        stroke: COLORS.dead,
+        "stroke-width": 1.5,
+        "stroke-linecap": "round"
+      })
+    );
     const keyHolderLabel =
       state.vsi1KeyHolder === "G04"
         ? "2选1钥匙在 G04 (G12闭锁)"
@@ -1324,13 +1492,12 @@
     );
 
     drawLine(svg, 496, 416, 496, 428, wireColor(vsi1Live), 2.5);
-    const vsi1BusLive = derived.vsi1BusLive;
     drawLine(svg, 496, 484, 496, 495, wireColor(vsi1BusLive), 2.5);
     drawLine(svg, 444, 495, 548, 495, wireColor(vsi1BusLive), 3.2);
     drawLine(svg, 444, 495, 444, 506, wireColor(vsi1BusLive), 2.4);
     drawLine(svg, 548, 495, 548, 506, wireColor(vsi1BusLive), 2.4);
 
-    // ===== 笔直竖干线 + 水平 T 接支线：M·C01.1 (cx=267)、M·C01.2 (cx=725)、M·C01.3 (cx=1180) =====
+    // ===== 笔直竖干线 + 水平 T 接支线：M·C01.1 (cx=267)、M·C01.2 (cx=629)、M·C01.3 (cx=1180) =====
     // 1) G03 (x=267) 垂直贯通进 M·C01.1 (x=267)，BH02 (444,568)->(444,576)->(267,576) 水平 T 接
     const g03OutLive = b1Live && state.cabinets.G03.truck === "work" && state.cabinets.G03.breaker === "closed";
     const bh02OutLive = vsi1BusLive && state.cabinets.BH02.truck === "work" && state.cabinets.BH02.breaker === "closed";
@@ -1338,14 +1505,6 @@
     drawLine(svg, 267, 324, 267, 593, wireColor(c1SharedLive), 2.6);
     drawPolyline(svg, "444,568 444,576 267,576", wireColor(c1SharedLive), 2.6);
     drawJunctionDot(svg, 267, 576, c1SharedLive);
-
-    // 2) G11 (x=725) 垂直贯通进 M·C01.2 (x=725)，BH03 (548,568)->(548,576)->(725,576) 水平 T 接
-    const g11OutLive = b2Live && state.cabinets.G11.truck === "work" && state.cabinets.G11.breaker === "closed";
-    const bh03OutLive = vsi1BusLive && state.cabinets.BH03.truck === "work" && state.cabinets.BH03.breaker === "closed";
-    const c2SharedLive = g11OutLive || bh03OutLive;
-    drawLine(svg, 725, 324, 725, 593, wireColor(c2SharedLive), 2.6);
-    drawPolyline(svg, "548,568 548,576 725,576", wireColor(c2SharedLive), 2.6);
-    drawJunctionDot(svg, 725, 576, c2SharedLive);
 
     // 2# VSI 变频系统 (中心 X=1273)
     const g19OutLive = b3Live && state.cabinets.G19.truck === "work" && state.cabinets.G19.breaker === "closed";
@@ -1425,14 +1584,14 @@
       )
     );
 
-    // 压缩空气汇流管至 TCN 制氮机 (Y=682，对齐新电机中心 267 / 725 / 1180)
+    // 压缩空气汇流管至 TCN 制氮机 (Y=682，对齐电机中心 267 / 629 / 1180)
     const c1Air = derived.motors.C01_1.running;
     const c2Air = derived.motors.C01_2.running;
     const c3Air = derived.motors.C01_3.running;
     const anyAir = c1Air || c2Air || c3Air;
-    drawPolyline(svg, "267,651 267,682 1080,682", wireColor(c1Air || c2Air), 2.6, "7 4");
-    drawLine(svg, 725, 651, 725, 682, wireColor(c2Air), 2.6, "7 4");
-    drawPolyline(svg, "1180,651 1180,682 1080,682 1080,710", wireColor(c3Air || anyAir), 2.6, "7 4");
+    drawPolyline(svg, "267,657 267,682 1080,682", wireColor(c1Air || c2Air), 2.6, "7 4");
+    drawLine(svg, 629, 657, 629, 682, wireColor(c2Air), 2.6, "7 4");
+    drawPolyline(svg, "1180,657 1180,682 1080,682 1080,710", wireColor(c3Air || anyAir), 2.6, "7 4");
     svg.appendChild(
       el(
         "text",
@@ -1447,10 +1606,40 @@
       )
     );
 
-    // 三台空压机居中正对 G03 (267)、G11 (725)、G17 (1180)
-    drawMotorUnit(svg, 267, 622, "C01.1", "1#空压机 3900kW", derived.motors.C01_1, b1Live && state.cabinets.G03.truck === "work");
-    drawMotorUnit(svg, 725, 622, "C01.2", "2#空压机 3900kW", derived.motors.C01_2, b2Live && state.cabinets.G11.truck === "work");
-    drawMotorUnit(svg, 1180, 622, "C01.3", "3#空压机 3900kW", derived.motors.C01_3, b3Live && state.cabinets.G17.truck === "work");
+    // 三台空压机居中正对 G03 (267)、G11 (629)、G17 (1180)，支持点击弹出中控室 DCS 启停控制
+    drawMotorUnit(
+      svg,
+      "C01_1",
+      267,
+      625,
+      "C01.1",
+      "1#空压机 3900kW",
+      derived.motors.C01_1,
+      b1Live && state.cabinets.G03.truck === "work",
+      { selected: selMotor === "C01_1", highlighted: target === "C01_1", isAlarming: hasPointAlarm("C01_1") }
+    );
+    drawMotorUnit(
+      svg,
+      "C01_2",
+      629,
+      625,
+      "C01.2",
+      "2#空压机 3900kW",
+      derived.motors.C01_2,
+      b2Live && state.cabinets.G11.truck === "work",
+      { selected: selMotor === "C01_2", highlighted: target === "C01_2", isAlarming: hasPointAlarm("C01_2") }
+    );
+    drawMotorUnit(
+      svg,
+      "C01_3",
+      1180,
+      625,
+      "C01.3",
+      "3#空压机 3900kW",
+      derived.motors.C01_3,
+      b3Live && state.cabinets.G17.truck === "work",
+      { selected: selMotor === "C01_3", highlighted: target === "C01_3", isAlarming: hasPointAlarm("C01_3") }
+    );
 
     const tcnLive = tcnLvLive && anyAir;
     svg.appendChild(
@@ -1508,9 +1697,9 @@
     );
 
     // 三路外部电源节点
-    drawSourceNode(svg, "SRC1", 267, 39, "10kV I段市电", state.sources.SRC1, sel === "SRC1", target === "SRC1");
-    drawSourceNode(svg, "SRC2", 772, 39, "10kV II段市电", state.sources.SRC2, sel === "SRC2", target === "SRC2");
-    drawSourceNode(svg, "SRC3", 1222, 39, "10kV III段市电", state.sources.SRC3, sel === "SRC3", target === "SRC3");
+    drawSourceNode(svg, "SRC1", 267, 39, "10kV I段市电", state.sources.SRC1, sel === "SRC1", target === "SRC1", hasPointAlarm("SRC1"));
+    drawSourceNode(svg, "SRC2", 772, 39, "10kV II段市电", state.sources.SRC2, sel === "SRC2", target === "SRC2", hasPointAlarm("SRC2"));
+    drawSourceNode(svg, "SRC3", 1222, 39, "10kV III段市电", state.sources.SRC3, sel === "SRC3", target === "SRC3", hasPointAlarm("SRC3"));
 
     // BZT 备自投压板快捷状态框 (带连接片开合图标)
     const bztG = el("g", {
@@ -1587,7 +1776,8 @@
         groundWire: Boolean(c.groundWire),
         selected: sel === item.id,
         highlighted: target === item.id,
-        isPlayerHere: playerCab === item.id
+        isPlayerHere: playerCab === item.id,
+        isAlarming: hasPointAlarm(item.id)
       });
     });
 
@@ -1618,7 +1808,8 @@
         footerText: item.sub,
         selected: sel === item.id,
         highlighted: target === item.id,
-        isPlayerHere: playerCab === item.id
+        isPlayerHere: playerCab === item.id,
+        isAlarming: hasPointAlarm(item.id)
       });
     });
 
@@ -1628,8 +1819,8 @@
       { id: "G06", sub: "AH06", cx: 171, title: "1#主变柜", busIn: b1Live, live: derived.tr1Live },
       { id: "G03", sub: "AH03", cx: 267, title: "C01.1工频", busIn: b1Live, live: g03OutLive },
       { id: "G04", sub: "AH04", cx: 363, title: "1#变频I段", busIn: b1Live, live: g04OutLive, twoOfOne: true },
-      { id: "G12", sub: "AH12", cx: 629, title: "1#变频II段", busIn: b2Live, live: g12OutLive, twoOfOne: true },
-      { id: "G11", sub: "AH11", cx: 725, title: "C01.2工频", busIn: b2Live, live: g11OutLive },
+      { id: "G11", sub: "AH11", cx: 629, title: "C01.2工频", busIn: b2Live, live: g11OutLive },
+      { id: "G12", sub: "AH12", cx: 725, title: "1#变频II段", busIn: b2Live, live: g12OutLive, twoOfOne: true },
       { id: "G14", sub: "AH14", cx: 821, title: "2#主变柜", busIn: b2Live, live: derived.tr2Live },
       { id: "G13", sub: "AH13", cx: 917, title: "电容 C2", busIn: b2Live, live: derived.cap2Live },
       { id: "G17", sub: "AH17", cx: 1180, title: "C01.3工频", busIn: b3Live, live: g17OutLive },
@@ -1658,7 +1849,8 @@
         energizedOut: item.live,
         selected: sel === item.id,
         highlighted: target === item.id,
-        isPlayerHere: playerCab === item.id
+        isPlayerHere: playerCab === item.id,
+        isAlarming: hasPointAlarm(item.id)
       });
     });
 
@@ -1689,7 +1881,8 @@
         energizedOut: item.live,
         selected: sel === item.id,
         highlighted: target === item.id,
-        isPlayerHere: playerCab === item.id
+        isPlayerHere: playerCab === item.id,
+        isAlarming: hasPointAlarm(item.id)
       });
     });
 
@@ -1718,7 +1911,8 @@
         energizedOut: item.live,
         selected: sel === item.id,
         highlighted: target === item.id,
-        isPlayerHere: playerCab === item.id
+        isPlayerHere: playerCab === item.id,
+        isAlarming: hasPointAlarm(item.id)
       });
     });
   }

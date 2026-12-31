@@ -3,19 +3,19 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>液空东莞 S19 高低压配电与倒闸操作仿真平台</title>
+  <title>高低压配电与倒闸操作仿真平台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23005a9c'/%3E%3Cpath d='M18 4L8 18h7l-1 10 10-14h-7l1-10z' fill='%23ffffff'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261230r4">
-  <link rel="stylesheet" href="css/room-3d.css?v=20261230r9">
+  <link rel="stylesheet" href="css/styles.css?v=20261231r15">
+  <link rel="stylesheet" href="css/room-3d.css?v=20261231r15">
 </head>
 <body>
   <header class="site-header">
     <div class="header-inner">
       <a href="#simulator" class="brand-wordmark">
-        S19 高低压配电仿真台
+        高低压配电仿真台
         <span class="brand-sub">10kV 三段母线 · 变频一拖二 · TCN 制氮供气系统</span>
       </a>
     </div>
@@ -35,9 +35,11 @@
         <div class="workbench-controls">
           <div class="segmented-control" role="radiogroup" aria-label="仿真视图切换">
             <input type="radio" name="view-mode" id="view-mode-2d" value="2d" checked>
-            <label for="view-mode-2d">一次系统图视图 (2D)</label>
+            <label for="view-mode-2d">一次系统图仿真 (2D)</label>
             <input type="radio" name="view-mode" id="view-mode-3d" value="3d">
-            <label for="view-mode-3d">配电间第一视角漫游 (3D)</label>
+            <label for="view-mode-3d">配电间第一视角 (3D)</label>
+            <input type="radio" name="view-mode" id="view-mode-live" value="live">
+            <label for="view-mode-live">实际运行状态 (2D)</label>
           </div>
 
           <div class="segmented-control" role="radiogroup" aria-label="操作模式选择">
@@ -45,6 +47,8 @@
             <label for="mode-guided">标准操作票引导</label>
             <input type="radio" name="sim-mode" id="mode-sandbox" value="sandbox">
             <label for="mode-sandbox">自由倒闸沙盒</label>
+            <input type="radio" name="sim-mode" id="mode-game" value="game">
+            <label for="mode-game">突发事件游戏模式</label>
           </div>
 
           <div class="preset-select-wrap" id="sandbox-preset-wrap" hidden>
@@ -70,8 +74,64 @@
       </div>
 
       <div class="simulator-grid">
-        <!-- 上方全宽主舞台：2D 一次系统图 / 3D 配电间沉浸漫游 + 全站工艺状态条 -->
+        <!-- 上方全宽主舞台：2D 一次系统图 / 3D 配电间沉浸漫游 / 实际运行状态 + 全站工艺状态条 -->
         <div class="diagram-stage">
+          <div class="live-status-toolbar" id="live-status-toolbar" hidden aria-label="全站实际运行状态云端同步与校准栏">
+            <div class="live-status-main">
+              <div class="live-status-info">
+                <span class="live-sync-badge" id="live-sync-badge">云端已同步 · Cloudflare KV</span>
+                <span class="live-meta-text" id="live-meta-text">默认实况: C01.1、C01.3 运行 / C01.2 备用</span>
+              </div>
+              <div class="live-status-actions">
+                <button type="button" class="icon-btn" id="live-refresh-btn">刷新同步</button>
+                <button type="button" class="icon-btn is-primary-tool" id="live-edit-toggle-btn">修改状态</button>
+                <button type="button" class="icon-btn is-game-launch" id="live-launch-game-btn">以此实况开局游戏</button>
+              </div>
+            </div>
+            <div class="live-edit-bar" id="live-edit-bar" hidden>
+              <div class="live-edit-fields">
+                <label class="live-edit-field">
+                  <span>值班人:</span>
+                  <input type="text" id="live-operator-input" class="live-input" maxlength="24" placeholder="如: 当班值长">
+                </label>
+                <label class="live-edit-field is-wide">
+                  <span>实况备注:</span>
+                  <input type="text" id="live-note-input" class="live-input" maxlength="80" placeholder="记录机组轮换、母联切换或检修状态">
+                </label>
+              </div>
+              <div class="live-edit-actions">
+                <button type="button" class="primary-btn live-save-btn" id="live-save-btn">保存状态</button>
+                <button type="button" class="icon-btn" id="live-cancel-btn">取消修改</button>
+                <button type="button" class="icon-btn" id="live-reset-default-btn">恢复默认实况</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="game-hud-bar" id="game-hud-bar" hidden aria-label="突发事件游戏模式任务调度栏">
+            <div class="game-hud-top">
+              <div class="game-hud-event">
+                <span class="game-round-badge" id="game-round-badge">第 1 关</span>
+                <span class="game-severity-badge" id="game-severity-badge">紧急故障</span>
+                <strong class="game-title" id="game-title"></strong>
+              </div>
+              <div class="game-hud-right">
+                <div class="game-hud-stats">
+                  <span class="game-stat-item is-timer" id="game-timer">00:00</span>
+                  <span class="game-stat-item" id="game-errors">误操作 0</span>
+                  <span class="game-stat-item is-score" id="game-total-score">累计 0 分</span>
+                </div>
+                <div class="game-hud-actions">
+                  <button type="button" class="icon-btn" id="game-hint-btn">应急提示 (-5分)</button>
+                  <button type="button" class="icon-btn" id="game-replay-inline-btn">重来本关</button>
+                  <button type="button" class="icon-btn" id="game-skip-btn">换一事件</button>
+                </div>
+              </div>
+            </div>
+            <p class="game-brief" id="game-brief"></p>
+            <div class="game-objectives" id="game-objectives" role="list"></div>
+            <div class="game-hint-box" id="game-hint-box" hidden role="note"></div>
+          </div>
+
           <div class="diagram-toolbar" id="toolbar-2d">
             <div class="diagram-legend" aria-label="一次系统图带电与标准电气图标图例">
               <span class="legend-item"><span class="legend-swatch swatch-live"></span>红色: 带电</span>
@@ -119,11 +179,12 @@
             <div class="room-toolbar-actions">
               <button type="button" class="icon-btn is-primary-tool" id="room-pointer-lock-btn" aria-pressed="false" title="锁定鼠标进入第一视角自由环视 (按 M 切换，Esc 退出)">自由视角 (锁定)</button>
               <button type="button" class="icon-btn" id="room-blueprint-btn" aria-pressed="false" title="第一视角手持实时一次系统图纸 (按 T 举起/放下)">手持图纸 (T)</button>
+              <button type="button" class="icon-btn" id="room-ticket-btn" aria-pressed="false" title="第一视角手持倒闸操作票并逐项核对打勾 (按 O 举起/放下)">手持操作票 (O)</button>
               <button type="button" class="icon-btn" id="room-fullscreen-btn" aria-pressed="false" title="全屏沉浸浏览配电间">全屏</button>
               <button type="button" class="icon-btn" id="room-reset-view-btn" title="回到配电间入口观察位">重置位置</button>
             </div>
             <div class="room-toolbar-hint">
-              WASD / ↑↓ 行走 · Q/E 或 ←→ 转向 · T 举起手持实时图纸 · 点击柜面开关/摇孔/地刀直接操作
+              WASD / ↑↓ 行走 · ←→/鼠标 转向 · T 图纸 · O 操作票 · Q/E 缩小/放大手持板 · 对准报警柜按 R 或点 [R] 键复位
             </div>
           </div>
 
@@ -134,7 +195,7 @@
                 class="sld-svg"
                 viewBox="0 0 1520 792"
                 role="img"
-                aria-label="液空东莞 S19 10kV与0.4kV高低压配电一次系统交互接线图"
+                aria-label="10kV与0.4kV高低压配电一次系统交互接线图"
               ></svg>
             </div>
 
@@ -145,6 +206,13 @@
                   <div class="sld-popover-sub" id="sld-popover-sub"></div>
                 </div>
                 <button type="button" class="sld-popover-close" id="sld-popover-close" aria-label="关闭操作弹窗">×</button>
+              </div>
+              <div class="sld-popover-alarm" id="sld-popover-alarm" hidden role="alert" aria-live="assertive">
+                <div class="point-alarm-body">
+                  <span class="point-alarm-dot" aria-hidden="true"></span>
+                  <span class="point-alarm-msg" id="sld-popover-alarm-msg"></span>
+                </div>
+                <button type="button" class="point-alarm-reset-btn" id="sld-popover-reset-btn">复位本点报警</button>
               </div>
               <div class="sld-popover-feedback" id="sld-popover-feedback" hidden></div>
               <div class="sld-popover-rows" id="sld-popover-rows"></div>
@@ -161,6 +229,20 @@
             </div>
 
             <div class="room-hud-layer" id="room-hud-layer">
+              <div class="room-game-hud" id="room-game-hud" hidden role="region" aria-label="三维突发事件任务状态">
+                <span class="room-game-round" id="room-game-round">第 1 关</span>
+                <span class="room-game-title" id="room-game-title"></span>
+                <span class="room-game-progress" id="room-game-progress">0/0</span>
+                <span class="room-game-timer" id="room-game-timer">00:00</span>
+              </div>
+
+              <div class="room-local-alarm" id="room-local-alarm" hidden role="alert" aria-live="assertive">
+                <span class="room-alarm-dot" aria-hidden="true"></span>
+                <span class="room-local-alarm-tag" id="room-local-alarm-tag"></span>
+                <span class="room-local-alarm-text" id="room-local-alarm-text"></span>
+                <button type="button" class="room-local-alarm-reset-btn" id="room-local-alarm-reset-btn">复位</button>
+              </div>
+
               <div class="room-crosshair" id="room-crosshair" aria-hidden="true">
                 <span class="crosshair-dot"></span>
               </div>
@@ -169,6 +251,7 @@
 
               <div class="room-top-left-overlay">
                 <button type="button" class="room-mobile-bp-btn" id="room-mobile-bp-btn" aria-pressed="false" aria-label="举起或放下手持实时图纸" title="举起/放下手持实时图纸 (T)">图纸</button>
+                <button type="button" class="room-mobile-bp-btn room-mobile-ticket-btn" id="room-mobile-ticket-btn" aria-pressed="false" aria-label="举起或放下手持倒闸操作票" title="举起/放下手持倒闸操作票 (O)">操作票</button>
               </div>
 
               <div class="room-top-right-overlay">
@@ -191,11 +274,16 @@
                       <span class="room-bp-loc" id="room-bp-loc-badge">走廊巡检中</span>
                     </div>
                     <div class="room-bp-actions">
+                      <div class="room-zoom-stepper" role="group" aria-label="手持图纸缩放控制">
+                        <button type="button" class="room-bp-btn room-zoom-step-btn" id="room-bp-zoom-out" title="缩小图纸 (Q)" aria-label="缩小手持图纸">-</button>
+                        <span class="room-zoom-pct" id="room-bp-zoom-pct">100%</span>
+                        <button type="button" class="room-bp-btn room-zoom-step-btn" id="room-bp-zoom-in" title="放大图纸 (E)" aria-label="放大手持图纸">+</button>
+                      </div>
                       <button type="button" class="room-bp-btn" id="room-bp-zoom-btn">放大细看</button>
                       <button type="button" class="room-bp-btn is-close" id="room-bp-close-btn">放下 (T)</button>
                     </div>
                   </div>
-                  <div class="room-bp-paper" id="room-bp-paper" title="点击图纸切换放大/半举，放大后可直接点击柜号定位">
+                  <div class="room-bp-paper" id="room-bp-paper" title="点击图纸切换放大/半举，放大后可直接点击柜号或压缩机操控">
                     <svg
                       id="room-hand-sld-svg"
                       class="room-hand-sld-svg"
@@ -203,6 +291,65 @@
                       role="img"
                       aria-label="手持实时 10kV 一次系统图纸"
                     ></svg>
+                  </div>
+                  <div class="room-bp-dcs-bar" id="room-bp-dcs-bar" hidden>
+                    <div class="room-bp-dcs-info">
+                      <span class="room-bp-dcs-title" id="room-bp-dcs-title"></span>
+                      <span class="room-bp-dcs-status" id="room-bp-dcs-status"></span>
+                    </div>
+                    <div class="room-bp-dcs-actions">
+                      <button type="button" class="room-bp-dcs-btn is-start" id="room-bp-dcs-start">Start (中控启动)</button>
+                      <button type="button" class="room-bp-dcs-btn is-stop" id="room-bp-dcs-stop">Stop (中控停机)</button>
+                      <button type="button" class="room-bp-dcs-btn is-reset" id="room-bp-dcs-reset" hidden>复位报警</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="room-hand-ticket is-half" id="room-hand-ticket" hidden role="region" aria-label="第一视角手持倒闸操作票">
+                <div class="room-tk-board">
+                  <div class="room-bp-clip" aria-hidden="true">
+                    <span class="room-bp-clip-rivet"></span>
+                    <span class="room-bp-clip-bar"></span>
+                    <span class="room-bp-clip-rivet"></span>
+                  </div>
+                  <div class="room-tk-bar">
+                    <div class="room-tk-bar-left">
+                      <span class="room-tk-no" id="room-tk-no">OP-01</span>
+                      <span class="room-tk-progress" id="room-tk-progress">已打勾 0/0</span>
+                    </div>
+                    <div class="room-tk-bar-actions">
+                      <div class="room-zoom-stepper" role="group" aria-label="手持操作票缩放控制">
+                        <button type="button" class="room-bp-btn room-zoom-step-btn" id="room-tk-zoom-out" title="缩小操作票 (Q)" aria-label="缩小手持操作票">-</button>
+                        <span class="room-zoom-pct" id="room-tk-zoom-pct">100%</span>
+                        <button type="button" class="room-bp-btn room-zoom-step-btn" id="room-tk-zoom-in" title="放大操作票 (E)" aria-label="放大手持操作票">+</button>
+                      </div>
+                      <button type="button" class="room-bp-btn room-tk-reset-btn" id="room-tk-reset-btn" title="重置当前操作票至初始状态">重开本票</button>
+                      <button type="button" class="room-bp-btn" id="room-tk-zoom-btn">放大细看</button>
+                      <button type="button" class="room-bp-btn is-close" id="room-tk-close-btn">放下 (O)</button>
+                    </div>
+                  </div>
+                  <div class="room-tk-select-row">
+                    <label for="room-tk-select" class="room-tk-select-label">操作票:</label>
+                    <select id="room-tk-select" class="room-tk-select" aria-label="切换 3D 手持倒闸操作票"></select>
+                  </div>
+                  <div class="room-tk-sheet" id="room-tk-sheet">
+                    <div class="room-tk-sheet-head">
+                      <div class="room-tk-doc-title">倒 闸 操 作 票</div>
+                      <div class="room-tk-task-line">
+                        <span class="room-tk-task-label">操作任务:</span>
+                        <span class="room-tk-title" id="room-tk-title"></span>
+                      </div>
+                    </div>
+                    <div class="room-tk-hint" id="room-tk-hint" hidden role="status" aria-live="polite"></div>
+                    <div class="room-tk-col-head" aria-hidden="true">
+                      <span class="tk-col-seq">顺序</span>
+                      <span class="tk-col-desc">操作及核对项目</span>
+                      <span class="tk-col-time">时间</span>
+                      <span class="tk-col-mark">打勾</span>
+                    </div>
+                    <div class="room-tk-list" id="room-tk-list" role="list"></div>
+                    <div class="room-tk-seal" id="room-tk-seal" hidden aria-label="操作票已执行完结">已执行完结</div>
                   </div>
                 </div>
               </div>
@@ -245,6 +392,15 @@
               <div class="status-value" id="stat-tcn">满负荷稳态产气</div>
             </div>
           </div>
+
+          <div class="dcs-motor-bar" id="dcs-motor-bar" aria-label="中控室压缩机远程启停面板">
+            <div class="dcs-motor-head">
+              <span class="dcs-motor-label">中控室 DCS 远程启停</span>
+              <span class="dcs-motor-hint">G03 / G11 / G17 仅支持中控室远程合闸启动</span>
+            </div>
+            <div class="dcs-motor-cards" id="dcs-motor-cards"></div>
+            <div class="dcs-motor-action" id="dcs-motor-action"></div>
+          </div>
         </div>
 
         <!-- 主视角下方：操作票引导 / 选中柜就地控制 / 实时五防日志三栏横排工作区 -->
@@ -261,10 +417,37 @@
             <button type="button" class="inline-reset-link" id="reset-scenario-btn">重置当前操作票初始状态</button>
           </div>
 
+          <!-- 1B. 突发事件游戏模式战绩与记录（仅游戏模式显示） -->
+          <div class="sidebar-section" id="game-sidebar-panel" hidden>
+            <h2>突发事件处置战绩</h2>
+            <div class="game-stats-grid">
+              <div class="game-stat-cell">
+                <span class="game-stat-label">历史最高分</span>
+                <strong class="game-stat-num" id="game-stat-best">0</strong>
+              </div>
+              <div class="game-stat-cell">
+                <span class="game-stat-label">当前连胜</span>
+                <strong class="game-stat-num" id="game-stat-streak">0</strong>
+              </div>
+              <div class="game-stat-cell">
+                <span class="game-stat-label">累计处置</span>
+                <strong class="game-stat-num" id="game-stat-completed">0</strong>
+              </div>
+            </div>
+            <ol class="game-history-list" id="game-history-list"></ol>
+          </div>
+
           <!-- 2. 选中开关柜就地控制区 -->
           <div class="sidebar-section" id="cabinet-inspector">
             <h2 id="cab-title">G04 · 1#变频器 I段进线柜</h2>
             <div class="cabinet-meta-line" id="cab-meta">图纸编号: AH04 | 开关型号: HVX 12-31-06</div>
+            <div class="cab-point-alarm" id="cab-point-alarm" hidden role="alert" aria-live="assertive">
+              <div class="point-alarm-body">
+                <span class="point-alarm-dot" aria-hidden="true"></span>
+                <span class="point-alarm-msg" id="cab-point-alarm-msg"></span>
+              </div>
+              <button type="button" class="point-alarm-reset-btn" id="cab-point-alarm-reset-btn">复位本柜报警</button>
+            </div>
             <div id="feedback-box" class="feedback-banner">
               点击一次图中任意开关柜可弹出就地操作窗，或在 3D 配电间内直接点击柜门上的开关、摇车孔、接地刀与 2选1 锁芯。
             </div>
@@ -287,13 +470,59 @@
     </footer>
   </main>
 
-  <script defer src="js/topology-data.js?v=20261230r4"></script>
-  <script defer src="js/power-engine.js?v=20261230r4"></script>
-  <script defer src="js/scenarios.js?v=20261230r4"></script>
-  <script defer src="js/diagram-renderer.js?v=20261230r9"></script>
-  <script defer src="js/room-logic.js?v=20261230r9"></script>
-  <script defer src="js/app.js?v=20261230r9"></script>
-  <script defer src="js/vendor/three.min.js?v=20261230r4"></script>
-  <script defer src="js/room-3d.js?v=20261230r9"></script>
+  <div class="game-result-modal" id="game-result-modal" hidden role="dialog" aria-modal="true" aria-labelledby="game-res-event-title">
+    <div class="game-result-card">
+      <div class="game-res-hero">
+        <div class="game-res-grade-col">
+          <div class="game-res-grade" id="game-res-grade">S</div>
+          <div class="game-res-grade-label" id="game-res-grade-label">调度级处置</div>
+        </div>
+        <div class="game-res-summary">
+          <h2 class="game-res-event-title" id="game-res-event-title">突发事件处置完成</h2>
+          <div class="game-res-score-row">
+            <span class="game-res-score-num" id="game-res-score">100</span>
+            <span class="game-res-score-unit">/ 100 分</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="game-res-metrics">
+        <div class="game-res-metric">
+          <span class="game-res-metric-label">处置速度</span>
+          <strong class="game-res-metric-val" id="game-res-speed-val">00:00</strong>
+          <span class="game-res-metric-pts" id="game-res-speed-pts">+40 分</span>
+        </div>
+        <div class="game-res-metric">
+          <span class="game-res-metric-label">操作准确率</span>
+          <strong class="game-res-metric-val" id="game-res-acc-val">100%</strong>
+          <span class="game-res-metric-pts" id="game-res-acc-pts">+60 分</span>
+        </div>
+        <div class="game-res-metric">
+          <span class="game-res-metric-label">累计总分</span>
+          <strong class="game-res-metric-val" id="game-res-cum-val">0 分</strong>
+          <span class="game-res-metric-pts" id="game-res-streak-val">连胜 0</span>
+        </div>
+      </div>
+
+      <div class="game-res-errors-box" id="game-res-errors-box"></div>
+
+      <div class="game-res-actions">
+        <button type="button" class="primary-btn" id="game-next-btn">继续下一事件</button>
+        <button type="button" class="icon-btn game-res-sec-btn" id="game-replay-btn">重来本关</button>
+        <button type="button" class="icon-btn game-res-sec-btn" id="game-exit-btn">退出游戏模式</button>
+      </div>
+    </div>
+  </div>
+
+  <script defer src="js/topology-data.js?v=20261231r15"></script>
+  <script defer src="js/power-engine.js?v=20261231r15"></script>
+  <script defer src="js/scenarios.js?v=20261231r15"></script>
+  <script defer src="js/plant-store.js?v=20261231r15"></script>
+  <script defer src="js/game-engine.js?v=20261231r15"></script>
+  <script defer src="js/diagram-renderer.js?v=20261231r15"></script>
+  <script defer src="js/room-logic.js?v=20261231r15"></script>
+  <script defer src="js/app.js?v=20261231r15"></script>
+  <script defer src="js/vendor/three.min.js?v=20261231r15"></script>
+  <script defer src="js/room-3d.js?v=20261231r15"></script>
 </body>
 </html>

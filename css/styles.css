@@ -233,6 +233,100 @@ ol {
   width: 100%;
 }
 
+/* 点位独立声光报警闪烁动画与就地复位条（#sld-popover-alarm / #cab-point-alarm / SLD 点位红闪） */
+@keyframes alarm-beacon-flash {
+  0%, 48% {
+    background-color: #ef4444;
+    box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.34), 0 0 10px rgba(220, 38, 38, 0.8);
+  }
+  52%, 100% {
+    background-color: #7f1d1d;
+    box-shadow: 0 0 0 1px rgba(127, 29, 29, 0.4);
+  }
+}
+
+@keyframes sld-alarm-pulse {
+  0%, 48% {
+    opacity: 1;
+  }
+  52%, 100% {
+    opacity: 0.58;
+  }
+}
+
+.sld-popover-alarm,
+.cab-point-alarm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.55rem 0.78rem;
+  background-color: #fef2f2;
+  border-bottom: 1.5px solid #dc2626;
+  color: #7f1d1d;
+}
+
+.cab-point-alarm {
+  border: 1.5px solid #dc2626;
+  border-left-width: 4px;
+  border-radius: 5px;
+  margin-bottom: 0.75rem;
+}
+
+.sld-popover-alarm[hidden],
+.cab-point-alarm[hidden] {
+  display: none !important;
+}
+
+.point-alarm-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.point-alarm-dot {
+  width: 10px;
+  height: 10px;
+  margin-top: 0.25rem;
+  border-radius: 50%;
+  background-color: #ef4444;
+  flex-shrink: 0;
+  animation: alarm-beacon-flash 700ms steps(2, end) infinite;
+}
+
+.point-alarm-msg {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: #7f1d1d;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.point-alarm-reset-btn {
+  align-self: flex-start;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: #ffffff;
+  background-color: #dc2626;
+  border: 1px solid #b91c1c;
+  border-radius: 4px;
+  padding: 0.28rem 0.72rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.point-alarm-reset-btn:hover {
+  background-color: #991b1b;
+  border-color: #7f1d1d;
+}
+
+.point-alarm-reset-btn:focus-visible {
+  outline: 2px solid #991b1b;
+  outline-offset: 2px;
+}
+
 .diagram-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -524,6 +618,177 @@ ol {
   color: var(--state-vsi);
 }
 
+/* 主舞台下方中控室 DCS 压缩机远程启停控制条 */
+.dcs-motor-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding: 0.68rem 1rem;
+  border-top: 1px solid var(--border-line);
+  background-color: #f8fafc;
+}
+
+.dcs-motor-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 165px;
+}
+
+.dcs-motor-label {
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.dcs-motor-hint {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+.dcs-motor-cards {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1 1 auto;
+}
+
+.dcs-motor-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  text-align: left;
+  padding: 0.4rem 0.72rem;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-line);
+  border-radius: 6px;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
+}
+
+.dcs-motor-card:hover {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+}
+
+.dcs-motor-card.is-selected {
+  border-color: var(--text-primary);
+  background-color: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--text-primary);
+}
+
+.dcs-motor-card.is-running {
+  border-color: var(--state-live);
+  background-color: var(--state-live-bg);
+}
+
+.dcs-motor-card.is-running.is-selected {
+  box-shadow: inset 0 0 0 1px var(--state-live);
+}
+
+.dcs-motor-card.is-alarming {
+  border-color: #dc2626;
+  background-color: #fef2f2;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.28);
+}
+
+.dcs-motor-alarm-tag {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #ffffff;
+  background-color: #dc2626;
+  border-radius: 3px;
+  padding: 0.08rem 0.36rem;
+  animation: sld-alarm-pulse 720ms steps(2, end) infinite;
+}
+
+.dcs-motor-card-name {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.dcs-motor-card-state {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.dcs-motor-card.is-running .dcs-motor-card-state {
+  color: var(--state-live);
+}
+
+.dcs-motor-action {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.dcs-action-summary {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-right: 0.2rem;
+}
+
+.dcs-btn {
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  padding: 0.38rem 0.85rem;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+
+.dcs-btn.is-start {
+  background-color: var(--state-open);
+  border-color: #14532d;
+  color: #ffffff;
+}
+
+.dcs-btn.is-start:hover:not(:disabled) {
+  background-color: #14532d;
+}
+
+.dcs-btn.is-stop {
+  background-color: var(--state-live);
+  border-color: #991b1b;
+  color: #ffffff;
+}
+
+.dcs-btn.is-stop:hover:not(:disabled) {
+  background-color: #991b1b;
+}
+
+.dcs-btn.is-reset {
+  background-color: #fef2f2;
+  border-color: #dc2626;
+  color: #991b1b;
+}
+
+.dcs-btn.is-reset:hover:not(:disabled) {
+  background-color: #dc2626;
+  color: #ffffff;
+}
+
+.dcs-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* 主视角下方横向三栏操作工作区（单层平面分组，用1px分隔线代替卡片套卡片） */
 .control-sidebar {
   display: grid;
@@ -534,7 +799,7 @@ ol {
   overflow: hidden;
 }
 
-.control-sidebar:has(#guided-panel[hidden]) {
+.control-sidebar:has(#guided-panel[hidden]):has(#game-sidebar-panel[hidden]) {
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
 }
 
@@ -825,9 +1090,650 @@ ol {
   stroke-dasharray: 5 2;
 }
 
+.sld-node.is-alarming .sld-alarm-ring,
+.sld-node.is-alarming .sld-alarm-badge {
+  animation: sld-alarm-pulse 700ms steps(2, end) infinite;
+}
+
+.sld-motor-node:focus-visible {
+  outline: none;
+}
+
+.sld-motor-node:focus-visible .node-box {
+  stroke: var(--accent);
+  stroke-width: 2.6px;
+}
+
+.sld-popover-check-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.3rem 0 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.sld-popover-check-item {
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  font-weight: 600;
+}
+
+.sld-popover-check-item.is-ok {
+  color: var(--state-open);
+}
+
+.sld-popover-check-item.is-fail {
+  color: var(--state-live);
+}
+
+/* 实际运行状态工具栏 (#live-status-toolbar & #live-edit-bar) */
+.live-status-toolbar {
+  background-color: #f4f8fc;
+  border-bottom: 1px solid var(--border-line);
+  padding: 0.65rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.live-status-toolbar.is-editing {
+  background-color: #fffbeb;
+  border-bottom-color: #f59e0b;
+}
+
+.live-status-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+}
+
+.live-status-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem 0.75rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.live-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18rem 0.6rem;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--state-open);
+  background-color: var(--state-open-bg);
+  border: 1px solid #86efac;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.live-sync-badge.is-local {
+  color: var(--state-warn);
+  background-color: var(--state-warn-bg);
+  border-color: #fcd34d;
+}
+
+.live-sync-badge.is-editing {
+  color: #9a3412;
+  background-color: #ffedd5;
+  border-color: #fb923c;
+}
+
+.live-sync-badge.is-error {
+  color: var(--state-live);
+  background-color: var(--state-live-bg);
+  border-color: #fca5a5;
+}
+
+.live-meta-text {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  font-weight: 500;
+  min-width: 0;
+}
+
+.live-status-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.live-status-actions .icon-btn.is-primary-tool {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.live-status-actions .icon-btn.is-primary-tool:hover {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #ffffff;
+}
+
+.live-status-actions .icon-btn.is-game-launch {
+  background-color: #0f1d2e;
+  border-color: #0f1d2e;
+  color: #ffffff;
+}
+
+.live-status-actions .icon-btn.is-game-launch:hover {
+  background-color: #1e3a5f;
+  border-color: #1e3a5f;
+  color: #ffffff;
+}
+
+.live-edit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding-top: 0.6rem;
+  border-top: 1px dashed #d97706;
+}
+
+.live-edit-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem 0.9rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.live-edit-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.live-edit-field span {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.live-edit-field.is-wide {
+  flex: 1 1 240px;
+}
+
+.live-input {
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 0.3rem 0.55rem;
+  min-width: 120px;
+  width: 100%;
+  transition: border-color 140ms var(--ease-out);
+}
+
+.live-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.live-edit-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.live-save-btn {
+  width: auto;
+  padding: 0.32rem 0.85rem;
+  font-size: var(--text-sm);
+}
+
+/* 突发事件游戏模式调度任务栏 (#game-hud-bar) */
+.game-hud-bar {
+  background-color: #f8fafc;
+  border-bottom: 2px solid #0f1d2e;
+  padding: 0.68rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+}
+
+.game-hud-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.game-hud-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.6rem;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.game-round-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.52rem;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: #ffffff;
+  background-color: #0f1d2e;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.game-severity-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.52rem;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: #991b1b;
+  background-color: #fee2e2;
+  border: 1px solid #fca5a5;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.game-severity-badge.is-dispatch,
+.game-severity-badge.is-normal {
+  color: var(--accent);
+  background-color: var(--accent-soft);
+  border-color: #93c5fd;
+}
+
+.game-severity-badge.is-warn {
+  color: #92400e;
+  background-color: #fef3c7;
+  border-color: #fcd34d;
+}
+
+.game-title {
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.game-hud-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.game-hud-stats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.65rem;
+  max-width: 100%;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.game-stat-item.is-timer {
+  color: var(--text-primary);
+  padding: 0.15rem 0.48rem;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-line);
+  border-radius: 4px;
+}
+
+.game-stat-item.is-score {
+  color: var(--accent);
+}
+
+.game-stat-item.has-errors {
+  color: var(--state-live);
+}
+
+.game-hud-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 100%;
+}
+
+.game-brief {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: 1.48;
+  max-width: 96ch;
+}
+
+.game-objectives {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.55rem;
+}
+
+.game-obj-chip,
+.game-objective-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.2rem 0.55rem;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-line);
+  border-radius: 4px;
+  line-height: 1.3;
+}
+
+.game-obj-chip.is-done,
+.game-objective-item.is-done {
+  color: var(--state-open);
+  background-color: var(--state-open-bg);
+  border-color: #86efac;
+}
+
+.game-hint-box {
+  padding: 0.48rem 0.75rem;
+  background-color: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-left: 3px solid #d97706;
+  border-radius: 4px;
+  color: #78350f;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+/* 底部侧栏游戏战绩面板 (#game-sidebar-panel) */
+.game-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--border-line);
+  border-radius: 6px;
+  background-color: var(--bg-canvas);
+  margin-bottom: 0.75rem;
+  overflow: hidden;
+}
+
+.game-stat-cell {
+  padding: 0.55rem 0.6rem;
+  border-right: 1px solid var(--border-line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.game-stat-cell:last-child {
+  border-right: none;
+}
+
+.game-stat-label {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.game-stat-num {
+  font-size: var(--text-heading);
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.game-history-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 250px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-line);
+}
+
+.game-history-item,
+.game-history-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.44rem 0.25rem;
+  border-bottom: 1px solid var(--bg-subtle);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.game-history-grade {
+  font-weight: 700;
+  min-width: 1.4rem;
+  text-align: center;
+  color: var(--accent);
+}
+
+.game-history-grade.is-s {
+  color: var(--state-open);
+}
+
+.game-history-grade.is-c {
+  color: var(--state-live);
+}
+
+/* 突发事件任务结算评分弹窗 (#game-result-modal，兼容 body 与 3D fullscreenElement) */
+.game-result-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background-color: rgba(15, 29, 46, 0.62);
+  backdrop-filter: blur(4px);
+}
+
+.game-result-card {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 24px 56px rgba(15, 29, 46, 0.34);
+  color: var(--text-primary);
+}
+
+.game-res-hero {
+  display: flex;
+  align-items: center;
+  gap: 1.15rem;
+  padding: 1.15rem 1.35rem;
+  background-color: #f4f8fc;
+  border-bottom: 1px solid var(--border-line);
+}
+
+.game-res-grade-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+}
+
+.game-res-grade {
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1;
+  color: #ffffff;
+  background-color: var(--state-open);
+  border: 2px solid #14532d;
+}
+
+.game-res-grade.grade-A,
+.game-res-grade.is-a {
+  background-color: var(--accent);
+  border-color: var(--accent-hover);
+}
+
+.game-res-grade.grade-B,
+.game-res-grade.is-b {
+  background-color: var(--state-warn);
+  border-color: #78350f;
+}
+
+.game-res-grade.grade-C,
+.game-res-grade.is-c {
+  background-color: var(--state-live);
+  border-color: #7f1d1d;
+}
+
+.game-res-grade-label {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.game-res-summary {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.game-res-event-title {
+  margin: 0 0 0.35rem;
+  font-size: var(--text-heading);
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.game-res-score-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-res-score-num {
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent);
+}
+
+.game-res-score-unit {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.game-res-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border-line);
+}
+
+.game-res-metric {
+  padding: 0.85rem 1rem;
+  border-right: 1px solid var(--border-line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-res-metric:last-child {
+  border-right: none;
+}
+
+.game-res-metric-label {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.game-res-metric-val {
+  font-size: var(--text-heading);
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.game-res-metric-pts {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--state-open);
+}
+
+.game-res-errors-box {
+  padding: 0.85rem 1.35rem;
+  border-bottom: 1px solid var(--border-line);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: 1.5;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.game-res-errors-box.is-clean {
+  background-color: var(--state-open-bg);
+  color: #14532d;
+  font-weight: 600;
+}
+
+.game-res-errors-box ul {
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
+  color: #7f1d1d;
+}
+
+.game-res-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.95rem 1.35rem;
+  background-color: var(--bg-canvas);
+}
+
+.game-res-actions .primary-btn {
+  flex: 1 1 180px;
+  width: auto;
+}
+
+.game-res-sec-btn {
+  padding: 0.55rem 0.95rem;
+  font-size: var(--text-body);
+}
+
 @media (max-width: 1120px) {
   .control-sidebar,
-  .control-sidebar:has(#guided-panel[hidden]) {
+  .control-sidebar:has(#guided-panel[hidden]):has(#game-sidebar-panel[hidden]) {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -850,6 +1756,16 @@ ol {
 }
 
 @media (max-width: 720px) {
+  .dcs-motor-bar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0.65rem 0.75rem;
+  }
+
+  .dcs-motor-action {
+    justify-content: flex-start;
+  }
+
   .header-inner {
     height: auto;
     padding: 0.55rem 1rem;
@@ -893,11 +1809,82 @@ ol {
     width: auto;
     max-width: none;
   }
+
+  .live-status-toolbar,
+  .game-hud-bar {
+    padding: 0.6rem 0.75rem;
+  }
+
+  .game-hud-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .game-hud-event,
+  .game-hud-right {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+
+  .game-hud-right {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.45rem;
+  }
+
+  .game-hud-stats,
+  .game-hud-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .live-edit-field {
+    width: 100%;
+  }
+
+  .game-res-hero {
+    padding: 1rem;
+    gap: 0.85rem;
+  }
+
+  .game-res-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .game-res-metric {
+    border-right: none;
+    border-bottom: 1px solid var(--border-line);
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0.6rem 1rem;
+  }
+
+  .game-res-metric:last-child {
+    border-bottom: none;
+  }
+
+  .game-res-actions {
+    padding: 0.85rem 1rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+
+  .point-alarm-dot {
+    animation: none;
+    background-color: #dc2626;
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.35);
+  }
+
+  .sld-node.is-alarming .sld-alarm-ring,
+  .sld-node.is-alarming .sld-alarm-badge,
+  .dcs-motor-alarm-tag {
+    animation: none;
+    opacity: 1;
   }
 
   *,

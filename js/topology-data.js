@@ -87,7 +87,8 @@
       hasBreaker: true,
       hasTruck: true,
       hasEarth: true,
-      desc: "1#原料空压机 C01.1 (3900kW) 工频运行馈线柜。因电机功率大，不能零速直接合 G03 硬起，须由 1#变频器软起至50Hz同期后切入本柜运行。"
+      remoteCloseOnly: true,
+      desc: "1#原料空压机 C01.1 (3900kW) 工频运行馈线柜。配电间就地禁止手动合闸本开关，合闸由中控室 DCS 远程控制：须先合上 G04 使 1#变频器带电待命，再点击一次图或中控面板中的 C01.1 执行 Start 软起至 50Hz 同期切入本柜。"
     },
     G04: {
       id: "G04",
@@ -103,7 +104,7 @@
       hasTruck: true,
       hasEarth: true,
       hasTwoOfOneLock: true,
-      desc: "从 10kV I段向 1#变频器供电（用于软起或变频拖动 C01.1）。与 II段 G12 共用一把「2选1措施锁钥匙」，防止 I、II段通过变频进线合环。"
+      desc: "从 10kV I段向 1#变频器供电。与 II段 G12 共用「2选1措施锁钥匙」并具有跨柜接地刀联锁：摇进或合闸前须确认 G04 与 G12 接地刀均在分位，且 BH01、BH02 手车在工作位；合上 G04 后变频器输入带电待命，等待中控室远程启动 C01.1。"
     },
     G05: {
       id: "G05",
@@ -215,7 +216,8 @@
       hasBreaker: true,
       hasTruck: true,
       hasEarth: true,
-      desc: "2#原料空压机 C01.2 (3900kW) 工频运行馈线柜。由 1#变频器经 G12 -> BH01 -> BH03 软起至50Hz同期后切入本柜工频运行。"
+      remoteCloseOnly: true,
+      desc: "2#原料空压机 C01.2 (3900kW) 工频运行馈线柜。配电间就地禁止手动合闸本开关，合闸由中控室 DCS 远程控制：须先合上 G12 使 1#变频器带电待命，再点击一次图或中控面板中的 C01.2 执行 Start 软起至 50Hz 同期切入本柜。"
     },
     G12: {
       id: "G12",
@@ -231,7 +233,7 @@
       hasTruck: true,
       hasEarth: true,
       hasTwoOfOneLock: true,
-      desc: "从 10kV II段向 1#变频器供电（用于软起或变频拖动 C01.2）。必须先将 I段 G04 摇至试验位施锁取出「2选1钥匙」，方可解锁本柜摇进工作位。"
+      desc: "从 10kV II段向 1#变频器供电。须从 G04 取出「2选1钥匙」解锁本柜，且摇进或合闸前必须确认 G04 与 G12 接地刀均在分位、BH01 与 BH03 手车在工作位；合上 G12 后变频器输入带电待命，等待中控室远程启动 C01.2。"
     },
     G13: {
       id: "G13",
@@ -311,7 +313,8 @@
       hasBreaker: true,
       hasTruck: true,
       hasEarth: true,
-      desc: "3#原料空压机 C01.3 (3900kW) 工频运行馈线柜。由 2#变频器经 G19 -> BH04 -> BH05 软起至50Hz同期后切入本柜运行。"
+      remoteCloseOnly: true,
+      desc: "3#原料空压机 C01.3 (3900kW) 工频运行馈线柜。配电间就地禁止手动合闸本开关，合闸由中控室 DCS 远程控制：须先合上 G19 使 2#变频器带电待命，再点击一次图或中控面板中的 C01.3 执行 Start 软起至 50Hz 同期切入本柜。"
     },
     G18: {
       id: "G18",
@@ -341,7 +344,7 @@
       hasBreaker: true,
       hasTruck: true,
       hasEarth: true,
-      desc: "从 10kV III段向 2#变频器供电。因 C01.3 与 2#变频器同处 III段母线，无需跨段 2选1 电源切换锁，合 G19 即可软起 C01.3。"
+      desc: "从 10kV III段向 2#变频器供电。合闸前须确认 BH04 与 BH05 手车均在工作位；合上 G19 后 2#变频器输入带电待命，等待中控室点击 C01.3 执行 Start 远程软起。"
     },
     G20: {
       id: "G20",
@@ -533,6 +536,59 @@
     }
   };
 
+  const MOTOR_CATALOG = {
+    C01_1: {
+      id: "C01_1",
+      code: "C01.1",
+      name: "1#原料空压机 C01.1",
+      ratedKw: 3900,
+      section: "10kV I段",
+      busIndex: 1,
+      dolCab: "G03",
+      vsiUnit: "vsi1",
+      vsiLabel: "1#中压变频器",
+      vsiInCab: "G04",
+      pairedEarthCab: "G12",
+      vsiIsoCab: "BH01",
+      vsiOutCab: "BH02",
+      desc: "10kV I段 3900kW 离心式原料空压机。须确认 G04 与 G12 接地刀均在分位、BH01 与 BH02 手车在工作位、G04 合闸使 1#变频器带电待命且 G03 手车在工作位分闸后，由中控室执行 Start 远程变频软起并同期切入 G03 工频运行。"
+    },
+    C01_2: {
+      id: "C01_2",
+      code: "C01.2",
+      name: "2#原料空压机 C01.2",
+      ratedKw: 3900,
+      section: "10kV II段",
+      busIndex: 2,
+      dolCab: "G11",
+      vsiUnit: "vsi1",
+      vsiLabel: "1#中压变频器",
+      vsiInCab: "G12",
+      pairedEarthCab: "G04",
+      vsiIsoCab: "BH01",
+      vsiOutCab: "BH03",
+      desc: "10kV II段 3900kW 离心式原料空压机。须将 2选1 钥匙倒至 G12，确认 G04 与 G12 接地刀均在分位、BH01 与 BH03 手车在工作位、G12 合闸使 1#变频器带电待命且 G11 手车在工作位分闸后，由中控室执行 Start 远程变频软起并同期切入 G11 工频运行。"
+    },
+    C01_3: {
+      id: "C01_3",
+      code: "C01.3",
+      name: "3#原料空压机 C01.3",
+      ratedKw: 3900,
+      section: "10kV III段",
+      busIndex: 3,
+      dolCab: "G17",
+      vsiUnit: "vsi2",
+      vsiLabel: "2#中压变频器",
+      vsiInCab: "G19",
+      pairedEarthCab: null,
+      vsiIsoCab: "BH04",
+      vsiOutCab: "BH05",
+      desc: "10kV III段 3900kW 离心式原料空压机。须确认 G19 接地刀在分位、BH04 与 BH05 手车在工作位、G19 合闸使 2#变频器带电待命且 G17 手车在工作位分闸后，由中控室执行 Start 远程变频软起并同期切入 G17 工频运行。"
+    }
+  };
+
+  const ORDERED_MOTOR_IDS = ["C01_1", "C01_2", "C01_3"];
+
   const ORDERED_TABLE_IDS = [
     "G01", "G02", "G03", "G04", "G05", "G06", "G07",
     "G08", "G09", "G10", "G11", "G12", "G13", "G14", "G15",
@@ -543,6 +599,8 @@
 
   window.ALTopology = {
     CABINET_CATALOG: CABINET_CATALOG,
+    MOTOR_CATALOG: MOTOR_CATALOG,
+    ORDERED_MOTOR_IDS: ORDERED_MOTOR_IDS,
     ORDERED_TABLE_IDS: ORDERED_TABLE_IDS
   };
 })();
