@@ -412,11 +412,6 @@ body.room-3d-fs-lock {
   display: none !important;
 }
 
-.room-hand-blueprint.is-half[data-zoom-level="0"] {
-  width: min(36%, 460px);
-  max-height: 46%;
-}
-
 .room-hand-blueprint.is-zoomed {
   left: 50%;
   bottom: max(12px, env(safe-area-inset-bottom, 12px));
@@ -424,16 +419,6 @@ body.room-3d-fs-lock {
   max-height: calc(100% - 76px);
   transform-origin: center center;
   transform: translate3d(-50%, 0, 0);
-}
-
-.room-hand-blueprint.is-zoomed[data-zoom-level="3"] {
-  width: min(92%, 1260px);
-  max-height: calc(100% - 68px);
-}
-
-.room-hand-blueprint.is-zoomed[data-zoom-level="4"] {
-  width: min(96%, 1360px);
-  max-height: calc(100% - 68px);
 }
 
 .room-hud-layer:has(#room-game-hud:not([hidden])) .room-hand-blueprint.is-zoomed,
@@ -532,41 +517,6 @@ body.room-3d-fs-lock {
   flex-shrink: 0;
 }
 
-.room-zoom-stepper {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 1px 2px;
-  background-color: rgba(15, 23, 42, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.42);
-  border-radius: 4px;
-  flex-shrink: 0;
-}
-
-.room-zoom-step-btn {
-  min-width: 24px;
-  padding: 0.14rem 0.36rem;
-  font-weight: 700;
-  line-height: 1.15;
-  border-color: transparent;
-  background-color: transparent;
-}
-
-.room-zoom-step-btn:disabled {
-  opacity: 0.36;
-  cursor: not-allowed;
-}
-
-.room-zoom-pct {
-  min-width: 40px;
-  text-align: center;
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: #e2e8f0;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 .room-bp-btn {
   font-family: var(--font-sans);
   font-size: var(--text-sm);
@@ -616,8 +566,6 @@ body.room-3d-fs-lock {
 
 .room-hand-blueprint.is-zoomed .room-hand-sld-svg {
   min-width: 720px;
-  width: calc(100% * var(--bp-content-scale, 1));
-  transition: width 160ms var(--ease-out);
 }
 
 /* 3D 手持图纸底部 DCS 压缩机快捷启停条 (仅放大细看并点选压缩机时显示) */
@@ -758,45 +706,15 @@ body.room-3d-fs-lock {
   display: none !important;
 }
 
-.room-hand-ticket.is-half[data-zoom-level="0"] {
-  width: min(35%, 425px);
-  max-height: 52%;
-}
-
 .room-hand-ticket.is-zoomed {
   left: 50%;
   right: auto;
-  bottom: max(18px, env(safe-area-inset-bottom, 18px));
+  bottom: max(12px, env(safe-area-inset-bottom, 12px));
   width: min(76%, 820px);
   max-height: calc(100% - 76px);
   z-index: 24;
   transform-origin: center center;
   transform: translate3d(-50%, 0, 0);
-}
-
-.room-hand-ticket.is-zoomed[data-zoom-level="3"] {
-  width: min(86%, 940px);
-  max-height: calc(100% - 62px);
-}
-
-.room-hand-ticket.is-zoomed[data-zoom-level="4"] {
-  width: min(94%, 1060px);
-  max-height: calc(100% - 54px);
-}
-
-.room-hand-ticket[data-zoom-level="0"] .room-tk-row,
-.room-hand-ticket[data-zoom-level="0"] .tk-desc-btn {
-  font-size: 0.76rem;
-}
-
-.room-hand-ticket.is-zoomed[data-zoom-level="3"] .room-tk-row,
-.room-hand-ticket.is-zoomed[data-zoom-level="3"] .tk-desc-btn {
-  font-size: 0.94rem;
-}
-
-.room-hand-ticket.is-zoomed[data-zoom-level="4"] .room-tk-row,
-.room-hand-ticket.is-zoomed[data-zoom-level="4"] .tk-desc-btn {
-  font-size: 1.04rem;
 }
 
 .room-hand-blueprint.is-zoomed {
@@ -1536,9 +1454,7 @@ body.room-3d-fs-lock {
     transform: perspective(900px) rotateX(8deg) rotateY(4deg) translate3d(var(--bp-sway-x, 0px), var(--bp-sway-y, 0px), 0);
   }
 
-  .room-hand-blueprint.is-zoomed,
-  .room-hand-blueprint.is-zoomed[data-zoom-level="3"],
-  .room-hand-blueprint.is-zoomed[data-zoom-level="4"] {
+  .room-hand-blueprint.is-zoomed {
     left: 50%;
     bottom: max(12px, env(safe-area-inset-bottom, 12px));
     width: calc(100% - 20px);
@@ -1556,22 +1472,7 @@ body.room-3d-fs-lock {
     transform: perspective(900px) rotateX(7deg) rotateY(-3deg) translate3d(var(--tk-sway-x, 0px), var(--tk-sway-y, 0px), 0);
   }
 
-  .room-hand-blueprint.is-half[data-zoom-level="0"] {
-    max-height: min(35%, calc(100% - 240px));
-  }
-
-  .room-hand-ticket.is-half[data-zoom-level="0"] {
-    max-height: min(35%, calc(100% - 240px));
-  }
-
-  .room-zoom-pct {
-    min-width: 34px;
-    font-size: 0.72rem;
-  }
-
-  .room-hand-ticket.is-zoomed,
-  .room-hand-ticket.is-zoomed[data-zoom-level="3"],
-  .room-hand-ticket.is-zoomed[data-zoom-level="4"] {
+  .room-hand-ticket.is-zoomed {
     left: 50%;
     right: auto;
     bottom: max(12px, env(safe-area-inset-bottom, 12px));
@@ -1685,7 +1586,6 @@ body.room-3d-fs-lock {
   .room-mobile-bp-btn,
   .room-local-alarm-reset-btn,
   .room-hand-blueprint,
-  .room-hand-sld-svg,
   .room-hand-ticket,
   .room-bp-btn,
   .room-bp-dcs-btn,

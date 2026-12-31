@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261231r15">
-  <link rel="stylesheet" href="css/room-3d.css?v=20261231r15">
+  <link rel="stylesheet" href="css/styles.css?v=20261231r16">
+  <link rel="stylesheet" href="css/room-3d.css?v=20261231r16">
 </head>
 <body>
   <header class="site-header">
@@ -184,7 +184,7 @@
               <button type="button" class="icon-btn" id="room-reset-view-btn" title="回到配电间入口观察位">重置位置</button>
             </div>
             <div class="room-toolbar-hint">
-              WASD / ↑↓ 行走 · ←→/鼠标 转向 · T 图纸 · O 操作票 · Q/E 缩小/放大手持板 · 对准报警柜按 R 或点 [R] 键复位
+              WASD / ↑↓ 行走 · ←→/鼠标 转向 · T/Q 图纸收放/缩放 · O/E 操作票收放/缩放 · 对准报警柜按 R 或点 [R] 键复位
             </div>
           </div>
 
@@ -274,12 +274,7 @@
                       <span class="room-bp-loc" id="room-bp-loc-badge">走廊巡检中</span>
                     </div>
                     <div class="room-bp-actions">
-                      <div class="room-zoom-stepper" role="group" aria-label="手持图纸缩放控制">
-                        <button type="button" class="room-bp-btn room-zoom-step-btn" id="room-bp-zoom-out" title="缩小图纸 (Q)" aria-label="缩小手持图纸">-</button>
-                        <span class="room-zoom-pct" id="room-bp-zoom-pct">100%</span>
-                        <button type="button" class="room-bp-btn room-zoom-step-btn" id="room-bp-zoom-in" title="放大图纸 (E)" aria-label="放大手持图纸">+</button>
-                      </div>
-                      <button type="button" class="room-bp-btn" id="room-bp-zoom-btn">放大细看</button>
+                      <button type="button" class="room-bp-btn" id="room-bp-zoom-btn">放大细看 (Q)</button>
                       <button type="button" class="room-bp-btn is-close" id="room-bp-close-btn">放下 (T)</button>
                     </div>
                   </div>
@@ -319,13 +314,8 @@
                       <span class="room-tk-progress" id="room-tk-progress">已打勾 0/0</span>
                     </div>
                     <div class="room-tk-bar-actions">
-                      <div class="room-zoom-stepper" role="group" aria-label="手持操作票缩放控制">
-                        <button type="button" class="room-bp-btn room-zoom-step-btn" id="room-tk-zoom-out" title="缩小操作票 (Q)" aria-label="缩小手持操作票">-</button>
-                        <span class="room-zoom-pct" id="room-tk-zoom-pct">100%</span>
-                        <button type="button" class="room-bp-btn room-zoom-step-btn" id="room-tk-zoom-in" title="放大操作票 (E)" aria-label="放大手持操作票">+</button>
-                      </div>
                       <button type="button" class="room-bp-btn room-tk-reset-btn" id="room-tk-reset-btn" title="重置当前操作票至初始状态">重开本票</button>
-                      <button type="button" class="room-bp-btn" id="room-tk-zoom-btn">放大细看</button>
+                      <button type="button" class="room-bp-btn" id="room-tk-zoom-btn">放大细看 (E)</button>
                       <button type="button" class="room-bp-btn is-close" id="room-tk-close-btn">放下 (O)</button>
                     </div>
                   </div>
@@ -514,15 +504,15 @@
     </div>
   </div>
 
-  <script defer src="js/topology-data.js?v=20261231r15"></script>
-  <script defer src="js/power-engine.js?v=20261231r15"></script>
-  <script defer src="js/scenarios.js?v=20261231r15"></script>
-  <script defer src="js/plant-store.js?v=20261231r15"></script>
-  <script defer src="js/game-engine.js?v=20261231r15"></script>
-  <script defer src="js/diagram-renderer.js?v=20261231r15"></script>
-  <script defer src="js/room-logic.js?v=20261231r15"></script>
-  <script defer src="js/app.js?v=20261231r15"></script>
-  <script defer src="js/vendor/three.min.js?v=20261231r15"></script>
-  <script defer src="js/room-3d.js?v=20261231r15"></script>
+  <script defer src="js/topology-data.js?v=20261231r16"></script>
+  <script defer src="js/power-engine.js?v=20261231r16"></script>
+  <script defer src="js/scenarios.js?v=20261231r16"></script>
+  <script defer src="js/plant-store.js?v=20261231r16"></script>
+  <script defer src="js/game-engine.js?v=20261231r16"></script>
+  <script defer src="js/diagram-renderer.js?v=20261231r16"></script>
+  <script defer src="js/room-logic.js?v=20261231r16"></script>
+  <script defer src="js/app.js?v=20261231r16"></script>
+  <script defer src="js/vendor/three.min.js?v=20261231r16"></script>
+  <script defer src="js/room-3d.js?v=20261231r16"></script>
 </body>
 </html>

@@ -2775,28 +2775,25 @@
     toastTimer: null,
     expanded: false,
 
-    // 第一视角手持实时一次图状态 (5 档缩放: 0=86%半举, 1=100%半举, 2=100%放大, 3=120%放大, 4=140%特写)
+    // 第一视角左手持实时一次图状态 (两档: half=拿在手边 / zoomed=放到脸上放大细看)
     blueprint: {
       open: false,
       zoomed: false,
-      zoomLevel: 1,
+      stowedTicketOnZoom: false,
       playerCabId: null,
       selectedMotorId: null,
       lastRenderSig: ""
     },
 
-    // 第一视角右手持纸质倒闸操作票状态 (5 档缩放: 0=86%半举, 1=100%半举, 2=100%放大, 3=120%放大, 4=140%特写)
+    // 第一视角右手持纸质倒闸操作票状态 (两档: half=拿在手边 / zoomed=放到脸上放大细看)
     ticket: {
       mode: "hidden",
-      zoomLevel: 1,
+      stowedBlueprintOnZoom: false,
       lastRenderSig: "",
       lastActiveStepIdx: -1,
       scenariosPopulated: false,
       hintTimer: null
     },
-
-    // 最近交互或当前聚焦的手持板 ("blueprint" | "ticket" | null)
-    lastHandheld: null,
 
     // 性能统计与射线节流状态
     perf: {
@@ -2883,9 +2880,6 @@
       tkNo: document.getElementById("room-tk-no"),
       tkProgress: document.getElementById("room-tk-progress"),
       tkSelect: document.getElementById("room-tk-select"),
-      tkZoomOutBtn: document.getElementById("room-tk-zoom-out"),
-      tkZoomPct: document.getElementById("room-tk-zoom-pct"),
-      tkZoomInBtn: document.getElementById("room-tk-zoom-in"),
       tkResetBtn: document.getElementById("room-tk-reset-btn"),
       tkZoomBtn: document.getElementById("room-tk-zoom-btn"),
       tkCloseBtn: document.getElementById("room-tk-close-btn"),
@@ -2894,9 +2888,6 @@
       tkList: document.getElementById("room-tk-list"),
       tkSeal: document.getElementById("room-tk-seal"),
       bpLocBadge: document.getElementById("room-bp-loc-badge"),
-      bpZoomOutBtn: document.getElementById("room-bp-zoom-out"),
-      bpZoomPct: document.getElementById("room-bp-zoom-pct"),
-      bpZoomInBtn: document.getElementById("room-bp-zoom-in"),
       bpZoomBtn: document.getElementById("room-bp-zoom-btn"),
       bpCloseBtn: document.getElementById("room-bp-close-btn"),
       bpPaper: document.getElementById("room-bp-paper"),
@@ -5000,130 +4991,52 @@
     );
   }
 
-  const HANDHELD_ZOOM_LEVELS = [
-    { level: 0, zoomed: false, pct: 86, contentScale: 1.0, label: "86%" },
-    { level: 1, zoomed: false, pct: 100, contentScale: 1.0, label: "100%" },
-    { level: 2, zoomed: true, pct: 100, contentScale: 1.0, label: "100%" },
-    { level: 3, zoomed: true, pct: 120, contentScale: 1.2, label: "120%" },
-    { level: 4, zoomed: true, pct: 140, contentScale: 1.4, label: "140%" }
-  ];
-
-  function getZoomSpec(level) {
-    const idx = clamp(Math.round(Number(level) || 0), 0, HANDHELD_ZOOM_LEVELS.length - 1);
-    return HANDHELD_ZOOM_LEVELS[idx];
-  }
-
-  function applyBlueprintZoomUi() {
-    const dom = getDom();
-    const spec = getZoomSpec(sceneApp.blueprint.zoomLevel);
-    if (dom.handBlueprint) {
-      dom.handBlueprint.setAttribute("data-zoom-level", String(spec.level));
-      dom.handBlueprint.style.setProperty("--bp-content-scale", String(spec.contentScale));
-    }
-    if (dom.bpZoomPct) {
-      dom.bpZoomPct.textContent = spec.label;
-    }
-    if (dom.bpZoomOutBtn) {
-      dom.bpZoomOutBtn.disabled = spec.level <= 0;
-    }
-    if (dom.bpZoomInBtn) {
-      dom.bpZoomInBtn.disabled = spec.level >= HANDHELD_ZOOM_LEVELS.length - 1;
-    }
-  }
-
-  function applyTicketZoomUi() {
-    const dom = getDom();
-    const spec = getZoomSpec(sceneApp.ticket.zoomLevel);
-    if (dom.handTicket) {
-      dom.handTicket.setAttribute("data-zoom-level", String(spec.level));
-    }
-    if (dom.tkZoomPct) {
-      dom.tkZoomPct.textContent = spec.label;
-    }
-    if (dom.tkZoomOutBtn) {
-      dom.tkZoomOutBtn.disabled = spec.level <= 0;
-    }
-    if (dom.tkZoomInBtn) {
-      dom.tkZoomInBtn.disabled = spec.level >= HANDHELD_ZOOM_LEVELS.length - 1;
-    }
-  }
-
-  function resolveHandheldZoomTarget(which) {
-    const bpOpen = Boolean(sceneApp.blueprint.open);
-    const tkOpen = sceneApp.ticket.mode !== "hidden";
-    if (which === "blueprint") return bpOpen ? "blueprint" : null;
-    if (which === "ticket") return tkOpen ? "ticket" : null;
-    if (bpOpen && sceneApp.blueprint.zoomed) return "blueprint";
-    if (tkOpen && sceneApp.ticket.mode === "zoomed") return "ticket";
-    if (sceneApp.lastHandheld === "blueprint" && bpOpen) return "blueprint";
-    if (sceneApp.lastHandheld === "ticket" && tkOpen) return "ticket";
-    if (bpOpen) return "blueprint";
-    if (tkOpen) return "ticket";
-    return null;
-  }
-
-  function getHandheldZoom() {
-    const bpSpec = getZoomSpec(sceneApp.blueprint.zoomLevel);
-    const tkSpec = getZoomSpec(sceneApp.ticket.zoomLevel);
+  function getBlueprintState() {
     return {
-      target: resolveHandheldZoomTarget(),
-      lastHandheld: sceneApp.lastHandheld,
-      blueprint: {
-        open: Boolean(sceneApp.blueprint.open),
-        mode: !sceneApp.blueprint.open ? "closed" : sceneApp.blueprint.zoomed ? "zoomed" : "half",
-        level: bpSpec.level,
-        pct: bpSpec.pct
-      },
-      ticket: {
-        open: sceneApp.ticket.mode !== "hidden",
-        mode: sceneApp.ticket.mode,
-        level: tkSpec.level,
-        pct: tkSpec.pct
-      }
+      open: sceneApp.blueprint.open,
+      zoomed: sceneApp.blueprint.zoomed,
+      mode: !sceneApp.blueprint.open
+        ? "closed"
+        : sceneApp.blueprint.zoomed
+        ? "zoomed"
+        : "half",
+      playerCabId: sceneApp.blueprint.playerCabId,
+      selectedMotorId: sceneApp.blueprint.selectedMotorId
     };
   }
 
-  function stepHandheldZoom(delta, which) {
-    const step = Number(delta) || 0;
-    const target = resolveHandheldZoomTarget(which);
-    if (!target || step === 0) {
-      return Object.assign({ changed: false }, getHandheldZoom());
-    }
-    sceneApp.lastHandheld = target;
-    if (target === "blueprint") {
-      const cur = sceneApp.blueprint.zoomLevel;
-      const next = clamp(cur + (step > 0 ? 1 : -1), 0, HANDHELD_ZOOM_LEVELS.length - 1);
-      const spec = getZoomSpec(next);
-      setBlueprintState(true, spec.zoomed, next);
-      return Object.assign({ changed: next !== cur }, getHandheldZoom());
-    }
-    const curTk = sceneApp.ticket.zoomLevel;
-    const nextTk = clamp(curTk + (step > 0 ? 1 : -1), 0, HANDHELD_ZOOM_LEVELS.length - 1);
-    const tkSpec = getZoomSpec(nextTk);
-    setTicketState(tkSpec.zoomed ? "zoomed" : "half", nextTk);
-    return Object.assign({ changed: nextTk !== curTk }, getHandheldZoom());
-  }
-
-  function setBlueprintState(open, zoomed, explicitLevel) {
+  function setBlueprintState(open, zoomed, internalOpts) {
+    const opts = internalOpts || {};
     const nextOpen = Boolean(open);
     const nextZoomed = Boolean(nextOpen && zoomed);
+    const wasZoomed = Boolean(sceneApp.blueprint.open && sceneApp.blueprint.zoomed);
     const modeChanged =
       sceneApp.blueprint.open !== nextOpen || sceneApp.blueprint.zoomed !== nextZoomed;
 
-    // 移动端双持互斥，桌面放大时自动折叠另一侧写字板防叠压
-    if (nextOpen && (nextZoomed || isCompactViewport()) && sceneApp.ticket.mode !== "hidden") {
-      setTicketState("hidden");
+    // 移动端双持互斥；桌面放大图纸时临时收起操作票防叠压，退回手边半举时自动恢复双持
+    let restoreTicketHalf = false;
+    if (nextOpen && nextZoomed) {
+      if (sceneApp.ticket.mode !== "hidden") {
+        if (!isCompactViewport() && sceneApp.ticket.mode === "half") {
+          sceneApp.blueprint.stowedTicketOnZoom = true;
+        } else {
+          sceneApp.blueprint.stowedTicketOnZoom = false;
+        }
+        setTicketState("hidden", { preserveStow: true });
+      }
+    } else if (nextOpen && !nextZoomed) {
+      if (isCompactViewport() && sceneApp.ticket.mode !== "hidden") {
+        setTicketState("hidden", { preserveStow: true });
+      } else if (wasZoomed && sceneApp.blueprint.stowedTicketOnZoom && !isCompactViewport()) {
+        restoreTicketHalf = true;
+      }
+      sceneApp.blueprint.stowedTicketOnZoom = false;
+    } else {
+      sceneApp.blueprint.stowedTicketOnZoom = false;
     }
 
-    if (nextOpen) {
-      sceneApp.lastHandheld = "blueprint";
-      if (typeof explicitLevel === "number") {
-        sceneApp.blueprint.zoomLevel = clamp(Math.round(explicitLevel), 0, HANDHELD_ZOOM_LEVELS.length - 1);
-      } else if (nextZoomed) {
-        if (sceneApp.blueprint.zoomLevel < 2) sceneApp.blueprint.zoomLevel = 2;
-      } else if (sceneApp.blueprint.zoomLevel >= 2 || !sceneApp.blueprint.open) {
-        sceneApp.blueprint.zoomLevel = 1;
-      }
+    if (!opts.preserveStow) {
+      sceneApp.ticket.stowedBlueprintOnZoom = false;
     }
 
     sceneApp.blueprint.open = nextOpen;
@@ -5139,7 +5052,6 @@
         dom.handBlueprint.style.setProperty("--bp-sway-y", "0px");
       }
     }
-    applyBlueprintZoomUi();
     if (dom.hudLayer) {
       dom.hudLayer.classList.toggle("has-half-blueprint", nextOpen && !nextZoomed);
     }
@@ -5152,12 +5064,12 @@
       dom.mobileBpBtn.classList.toggle("is-active", nextOpen);
     }
     if (dom.bpZoomBtn) {
-      dom.bpZoomBtn.textContent = nextZoomed ? "半举对照" : "放大细看";
+      dom.bpZoomBtn.textContent = nextZoomed ? "半举对照 (Q)" : "放大细看 (Q)";
     }
     if (dom.bpPaper) {
       dom.bpPaper.setAttribute(
         "title",
-        nextZoomed ? "点击图上柜体或压缩机可同步操控" : "点击图纸可放大细看"
+        nextZoomed ? "点击图上柜体或压缩机可同步操控" : "点击图纸或按 Q 可放大细看"
       );
     }
 
@@ -5173,15 +5085,18 @@
       sceneApp.blueprint.lastRenderSig = "";
     }
 
-    return {
-      open: sceneApp.blueprint.open,
-      zoomed: sceneApp.blueprint.zoomed,
-      zoomLevel: sceneApp.blueprint.zoomLevel,
-      zoomPct: getZoomSpec(sceneApp.blueprint.zoomLevel).pct,
-      mode: !nextOpen ? "closed" : nextZoomed ? "zoomed" : "half",
-      playerCabId: sceneApp.blueprint.playerCabId,
-      selectedMotorId: sceneApp.blueprint.selectedMotorId
-    };
+    if (restoreTicketHalf && sceneApp.ticket.mode === "hidden") {
+      setTicketState("half", { preserveStow: true });
+    }
+
+    return getBlueprintState();
+  }
+
+  function toggleBlueprintZoom() {
+    if (!sceneApp.blueprint.open) {
+      return getBlueprintState();
+    }
+    return setBlueprintState(true, !sceneApp.blueprint.zoomed);
   }
 
   function toggleBlueprint() {
@@ -5417,8 +5332,6 @@
       mode: m,
       open: m !== "hidden",
       zoomed: m === "zoomed",
-      zoomLevel: sceneApp.ticket.zoomLevel,
-      zoomPct: getZoomSpec(sceneApp.ticket.zoomLevel).pct,
       scenarioIdx: tk ? tk.scenarioIdx : 0,
       ticketNo: tk ? tk.ticketNo : "OP-01",
       tickedCount: tk ? tk.tickedCount : 0,
@@ -5429,26 +5342,38 @@
     };
   }
 
-  function setTicketState(mode, explicitLevel) {
+  function setTicketState(mode, internalOpts) {
+    const opts = internalOpts || {};
     const nextMode =
       mode === "zoomed" ? "zoomed" : mode === "half" ? "half" : "hidden";
     const isOpen = nextMode !== "hidden";
     const isZoomed = nextMode === "zoomed";
+    const wasZoomed = sceneApp.ticket.mode === "zoomed";
 
-    // 移动端单持互斥，桌面放大时自动折叠图纸防叠压
-    if (isOpen && (isZoomed || isCompactViewport()) && sceneApp.blueprint.open) {
-      setBlueprintState(false, false);
+    // 移动端单持互斥；桌面放大操作票时临时收起图纸防叠压，退回手边半举时自动恢复双持
+    let restoreBlueprintHalf = false;
+    if (isOpen && isZoomed) {
+      if (sceneApp.blueprint.open) {
+        if (!isCompactViewport() && !sceneApp.blueprint.zoomed) {
+          sceneApp.ticket.stowedBlueprintOnZoom = true;
+        } else {
+          sceneApp.ticket.stowedBlueprintOnZoom = false;
+        }
+        setBlueprintState(false, false, { preserveStow: true });
+      }
+    } else if (isOpen && !isZoomed) {
+      if (isCompactViewport() && sceneApp.blueprint.open) {
+        setBlueprintState(false, false, { preserveStow: true });
+      } else if (wasZoomed && sceneApp.ticket.stowedBlueprintOnZoom && !isCompactViewport()) {
+        restoreBlueprintHalf = true;
+      }
+      sceneApp.ticket.stowedBlueprintOnZoom = false;
+    } else {
+      sceneApp.ticket.stowedBlueprintOnZoom = false;
     }
 
-    if (isOpen) {
-      sceneApp.lastHandheld = "ticket";
-      if (typeof explicitLevel === "number") {
-        sceneApp.ticket.zoomLevel = clamp(Math.round(explicitLevel), 0, HANDHELD_ZOOM_LEVELS.length - 1);
-      } else if (isZoomed) {
-        if (sceneApp.ticket.zoomLevel < 2) sceneApp.ticket.zoomLevel = 2;
-      } else if (sceneApp.ticket.zoomLevel >= 2 || sceneApp.ticket.mode === "hidden") {
-        sceneApp.ticket.zoomLevel = 1;
-      }
+    if (!opts.preserveStow) {
+      sceneApp.blueprint.stowedTicketOnZoom = false;
     }
 
     sceneApp.ticket.mode = nextMode;
@@ -5463,7 +5388,6 @@
         dom.handTicket.style.setProperty("--tk-sway-y", "0px");
       }
     }
-    applyTicketZoomUi();
     if (dom.hudLayer) {
       dom.hudLayer.classList.toggle("has-half-ticket", nextMode === "half");
     }
@@ -5476,7 +5400,7 @@
       dom.mobileTicketBtn.classList.toggle("is-active", isOpen);
     }
     if (dom.tkZoomBtn) {
-      dom.tkZoomBtn.textContent = isZoomed ? "半举对照" : "放大细看";
+      dom.tkZoomBtn.textContent = isZoomed ? "半举对照 (E)" : "放大细看 (E)";
     }
 
     if (isZoomed && sceneApp.pointerLocked) {
@@ -5490,7 +5414,18 @@
       clearTicketHint();
     }
 
+    if (restoreBlueprintHalf && !sceneApp.blueprint.open) {
+      setBlueprintState(true, false, { preserveStow: true });
+    }
+
     return getTicketState();
+  }
+
+  function toggleTicketZoom() {
+    if (sceneApp.ticket.mode === "hidden") {
+      return getTicketState();
+    }
+    return setTicketState(sceneApp.ticket.mode === "zoomed" ? "half" : "zoomed");
   }
 
   function toggleTicket() {
@@ -6977,29 +6912,9 @@
           evName,
           function (e) {
             e.stopPropagation();
-            if (sceneApp.blueprint.open) sceneApp.lastHandheld = "blueprint";
           },
           { passive: true }
         );
-      });
-      dom.handBlueprint.addEventListener("mouseenter", function () {
-        if (sceneApp.blueprint.open) sceneApp.lastHandheld = "blueprint";
-      });
-    }
-
-    if (dom.bpZoomOutBtn) {
-      dom.bpZoomOutBtn.addEventListener("click", function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        stepHandheldZoom(-1, "blueprint");
-      });
-    }
-
-    if (dom.bpZoomInBtn) {
-      dom.bpZoomInBtn.addEventListener("click", function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        stepHandheldZoom(1, "blueprint");
       });
     }
 
@@ -7007,7 +6922,7 @@
       dom.bpZoomBtn.addEventListener("click", function (e) {
         e.preventDefault();
         e.stopPropagation();
-        setBlueprintState(true, !sceneApp.blueprint.zoomed);
+        toggleBlueprintZoom();
       });
     }
 
@@ -7115,29 +7030,9 @@
           evName,
           function (e) {
             e.stopPropagation();
-            if (sceneApp.ticket.mode !== "hidden") sceneApp.lastHandheld = "ticket";
           },
           { passive: true }
         );
-      });
-      dom.handTicket.addEventListener("mouseenter", function () {
-        if (sceneApp.ticket.mode !== "hidden") sceneApp.lastHandheld = "ticket";
-      });
-    }
-
-    if (dom.tkZoomOutBtn) {
-      dom.tkZoomOutBtn.addEventListener("click", function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        stepHandheldZoom(-1, "ticket");
-      });
-    }
-
-    if (dom.tkZoomInBtn) {
-      dom.tkZoomInBtn.addEventListener("click", function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        stepHandheldZoom(1, "ticket");
       });
     }
 
@@ -7145,7 +7040,7 @@
       dom.tkZoomBtn.addEventListener("click", function (e) {
         e.preventDefault();
         e.stopPropagation();
-        setTicketState(sceneApp.ticket.mode === "zoomed" ? "half" : "zoomed");
+        toggleTicketZoom();
       });
     }
 
@@ -7431,12 +7326,20 @@
         }
       }
 
-      // Q / E 专用于多级缩小 / 放大当前手持图纸或手持操作票 (不触发镜头旋转)
-      if (code === "KeyQ" || code === "KeyE") {
-        const target = resolveHandheldZoomTarget();
-        if (target) {
+      // Q 专用于手持图纸在「半举对照 (half)」与「放大细看 (zoomed)」两档循环切换；未举起时无操作且不转镜头
+      if (code === "KeyQ") {
+        if (sceneApp.blueprint.open) {
           e.preventDefault();
-          stepHandheldZoom(code === "KeyE" ? 1 : -1, target);
+          toggleBlueprintZoom();
+        }
+        return;
+      }
+
+      // E 专用于手持操作票在「半举对照 (half)」与「放大细看 (zoomed)」两档循环切换；未举起时无操作且不转镜头
+      if (code === "KeyE") {
+        if (sceneApp.ticket.mode !== "hidden") {
+          e.preventDefault();
+          toggleTicketZoom();
         }
         return;
       }
@@ -7629,23 +7532,17 @@
     toggleBlueprint: function () {
       return toggleBlueprint();
     },
+    toggleBlueprintZoom: function () {
+      return toggleBlueprintZoom();
+    },
+    setBlueprintState: function (open, zoomed) {
+      return setBlueprintState(open, zoomed);
+    },
     setBlueprintMode: function (mode) {
       return setBlueprintMode(mode);
     },
     getBlueprintState: function () {
-      return {
-        open: sceneApp.blueprint.open,
-        zoomed: sceneApp.blueprint.zoomed,
-        zoomLevel: sceneApp.blueprint.zoomLevel,
-        zoomPct: getZoomSpec(sceneApp.blueprint.zoomLevel).pct,
-        mode: !sceneApp.blueprint.open
-          ? "closed"
-          : sceneApp.blueprint.zoomed
-          ? "zoomed"
-          : "half",
-        playerCabId: sceneApp.blueprint.playerCabId,
-        selectedMotorId: sceneApp.blueprint.selectedMotorId
-      };
+      return getBlueprintState();
     },
     setTicketState: function (mode) {
       return setTicketState(mode);
@@ -7656,11 +7553,8 @@
     toggleTicket: function () {
       return toggleTicket();
     },
-    stepHandheldZoom: function (delta, which) {
-      return stepHandheldZoom(delta, which);
-    },
-    getHandheldZoom: function () {
-      return getHandheldZoom();
+    toggleTicketZoom: function () {
+      return toggleTicketZoom();
     },
     isAlarmActive: function () {
       return sceneApp.alarmingCabIds.length > 0;
