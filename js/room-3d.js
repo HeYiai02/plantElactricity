@@ -26,6 +26,7 @@
       m4: new THREE.Matrix4(),
       m4b: new THREE.Matrix4(),
       m4c: new THREE.Matrix4(),
+      v2: new THREE.Vector2(),
       v3: new THREE.Vector3(),
       v3b: new THREE.Vector3(),
       v3s: new THREE.Vector3(),
@@ -2737,6 +2738,7 @@
     roomConfig: null,
     placements: [],
     cabinetRecords: {},
+    cabinetIdList: [],
     interactableMeshes: [],
     cabinetHitProxies: {},
     cabinetHotspotProxies: {},
@@ -2774,12 +2776,20 @@
     hoveredHotspotKey: null,
     toastTimer: null,
     expanded: false,
+    wasFullscreenActive: false,
+    relockPointerAfterZoom: false,
+    hostRect: { left: 0, top: 0, width: 0, height: 0 },
+    hasPointerMoveEvent: false,
 
     // 第一视角左手持实时一次图状态 (两档: half=拿在手边 / zoomed=放到脸上放大细看)
     blueprint: {
       open: false,
       zoomed: false,
       stowedTicketOnZoom: false,
+      isFlipping: false,
+      pendingRafId: null,
+      lastSwayX: "0px",
+      lastSwayY: "0px",
       playerCabId: null,
       selectedMotorId: null,
       lastRenderSig: ""
@@ -2789,18 +2799,26 @@
     ticket: {
       mode: "hidden",
       stowedBlueprintOnZoom: false,
+      isFlipping: false,
+      lastSwayX: "0px",
+      lastSwayY: "0px",
       lastRenderSig: "",
       lastActiveStepIdx: -1,
       scenariosPopulated: false,
       hintTimer: null
     },
 
-    // 性能统计与射线节流状态
+    // 性能统计与零分配射线节流状态
     perf: {
       lastFrameMs: 0,
+      frameSamples: new Float32Array(60),
+      frameSampleCount: 0,
+      frameSampleIdx: 0,
+      lastFlipSetupMs: 0,
       textureRedraws: 0,
       lastRaycastMs: 0,
-      lastRaySig: "",
+      lastRayDirty: true,
+      lastRayState: new Int32Array(8),
       lastGameClockSyncMs: 0
     },
 
@@ -4037,6 +4055,7 @@
         vsiDol: dynVsiDol,
         mvLight: dynMvLight,
         testLinks: testLinkEntries,
+        testLinkList: Object.keys(testLinkEntries).map(function (k) { return testLinkEntries[k]; }),
         earthLever: dynEarthLever,
         door: dynDoor,
         truck: dynTruck
@@ -4430,15 +4449,14 @@
     }
 
     const rect = dom.canvasHost.getBoundingClientRect();
+    sceneApp.hostRect.left = rect.left;
+    sceneApp.hostRect.top = rect.top;
+    sceneApp.hostRect.width = rect.width;
+    sceneApp.hostRect.height = rect.height;
     const initW = Math.max(320, Math.floor(rect.width || 960));
     const initH = Math.max(320, Math.floor(rect.height || 610));
 
-    const isCoarseMobile = Boolean(
-      (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
-        window.innerWidth <= 900
-    );
-    const dprCap = isCoarseMobile ? 1.25 : 1.5;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
+    renderer.setPixelRatio(computeAdaptiveDpr(initW, initH));
     renderer.setSize(initW, initH, false);
     renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -4517,6 +4535,7 @@
           };
       sceneApp.cabinetRecords[p.cabId] = createInteractiveCabinet(p, vis, batcher, dynInst);
     });
+    sceneApp.cabinetIdList = Object.keys(sceneApp.cabinetRecords);
 
     // 提交全部 InstancedMesh 至场景并一次性构建离屏射线世界矩阵
     batcher.flush(scene);
@@ -4524,7 +4543,7 @@
     sceneApp.proxyRoot.updateMatrixWorld(true);
     updatePooledMvPointLight();
 
-    // 自适应容器缩放监听
+    // 自适应容器缩放与滚动缓存监听 (彻底消除鼠标移动时的同步回流)
     if (typeof ResizeObserver !== "undefined") {
       sceneApp.resizeObserver = new ResizeObserver(function () {
         resizeRenderer();
@@ -4532,6 +4551,7 @@
       sceneApp.resizeObserver.observe(dom.canvasHost);
     }
     window.addEventListener("resize", resizeRenderer);
+    window.addEventListener("scroll", refreshHostRect, { passive: true });
 
     bindCanvasInteractionEvents(dom.canvasHost);
 
@@ -4542,17 +4562,50 @@
     return true;
   }
 
+  function isCoarsePointerDevice() {
+    return Boolean(
+      (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
+        (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0 && window.innerWidth <= 920)
+    );
+  }
+
+  function computeAdaptiveDpr(w, h) {
+    const nativeDpr = window.devicePixelRatio || 1;
+    const isCoarseMobile = isCoarsePointerDevice() || window.innerWidth <= 900;
+    const baseCap = isCoarseMobile ? 1.25 : 1.5;
+    const maxPixels = 2200000;
+    const area = Math.max(1, w * h);
+    const areaCap = Math.sqrt(maxPixels / area);
+    const eff = Math.min(nativeDpr, baseCap, Math.max(1.0, areaCap));
+    return Number(Math.max(1.0, eff).toFixed(2));
+  }
+
+  function refreshHostRect() {
+    const dom = getDom();
+    if (!dom.canvasHost || (dom.roomStage && dom.roomStage.hidden)) return;
+    const rect = dom.canvasHost.getBoundingClientRect();
+    sceneApp.hostRect.left = rect.left;
+    sceneApp.hostRect.top = rect.top;
+    sceneApp.hostRect.width = rect.width;
+    sceneApp.hostRect.height = rect.height;
+  }
+
   function resizeRenderer() {
     if (!sceneApp.renderer || !sceneApp.camera) return;
     const dom = getDom();
     if (!dom.canvasHost || dom.roomStage.hidden) return;
     const rect = dom.canvasHost.getBoundingClientRect();
+    sceneApp.hostRect.left = rect.left;
+    sceneApp.hostRect.top = rect.top;
+    sceneApp.hostRect.width = rect.width;
+    sceneApp.hostRect.height = rect.height;
     const w = Math.max(240, Math.floor(rect.width));
     const h = Math.max(240, Math.floor(rect.height));
     sceneApp.camera.aspect = w / h;
     sceneApp.camera.updateProjectionMatrix();
+    sceneApp.renderer.setPixelRatio(computeAdaptiveDpr(w, h));
     sceneApp.renderer.setSize(w, h, false);
-    sceneApp.perf.lastRaySig = "";
+    sceneApp.perf.lastRayDirty = true;
   }
 
   function syncCameraTransform() {
@@ -4715,7 +4768,7 @@
     }
     syncBlueprintDcsBar(snapshot);
     if (sceneApp.blueprint.open) {
-      refreshHandheldBlueprint(false);
+      scheduleHandheldBlueprintRefresh();
     }
     if (sceneApp.ticket.mode !== "hidden") {
       renderHandheldTicket(snapshot, false);
@@ -4920,6 +4973,113 @@
 
   // ==================== 第一视角手持实时一次图 (工业写字板) ====================
 
+  function scheduleHandheldBlueprintRefresh() {
+    if (!sceneApp.blueprint.open) return;
+    if (sceneApp.blueprint.pendingRafId !== null) return;
+    sceneApp.blueprint.pendingRafId = requestAnimationFrame(function () {
+      sceneApp.blueprint.pendingRafId = null;
+      refreshHandheldBlueprint(false);
+    });
+  }
+
+  function cancelHandheldFlip(el, which) {
+    if (which === "blueprint") sceneApp.blueprint.isFlipping = false;
+    else if (which === "ticket") sceneApp.ticket.isFlipping = false;
+    if (!el || !el._flipState) return;
+    const st = el._flipState;
+    if (st.rafId) cancelAnimationFrame(st.rafId);
+    if (st.timerId) clearTimeout(st.timerId);
+    if (st.onEnd) el.removeEventListener("transitionend", st.onEnd);
+    el.style.transition = "";
+    el.style.transform = "";
+    el.style.willChange = "";
+    el._flipState = null;
+  }
+
+  function animateHandheldFlip(el, which, toZoomed, mutateClassesFn) {
+    if (!el) {
+      mutateClassesFn();
+      return;
+    }
+    cancelHandheldFlip(el, which);
+    if (REDUCED_MOTION || el.hidden) {
+      mutateClassesFn();
+      return;
+    }
+
+    const t0 = performance.now();
+    const first = el.getBoundingClientRect();
+    mutateClassesFn();
+    const last = el.getBoundingClientRect();
+
+    if (first.width < 10 || first.height < 10 || last.width < 10 || last.height < 10) {
+      sceneApp.perf.lastFlipSetupMs = Number((performance.now() - t0).toFixed(2));
+      return;
+    }
+
+    const sx = clamp(first.width / last.width, 0.25, 4);
+    const sy = clamp(first.height / last.height, 0.25, 4);
+    let dx = 0;
+    let dy = 0;
+    let startTransform = "";
+
+    if (toZoomed) {
+      dx = (first.left + first.width * 0.5) - (last.left + last.width * 0.5);
+      dy = (first.top + first.height * 0.5) - (last.top + last.height * 0.5);
+      startTransform =
+        "translate3d(" + dx.toFixed(1) + "px, " + dy.toFixed(1) + "px, 0) translate3d(-50%, 0, 0) scale(" +
+        sx.toFixed(4) + ", " + sy.toFixed(4) + ")";
+    } else {
+      const compact = isCompactViewport();
+      if (compact) {
+        dx = (first.left + first.width * 0.5) - (last.left + last.width * 0.5);
+      } else if (which === "ticket") {
+        dx = first.right - last.right;
+      } else {
+        dx = first.left - last.left;
+      }
+      dy = first.bottom - last.bottom;
+      startTransform =
+        "translate3d(" + dx.toFixed(1) + "px, " + dy.toFixed(1) + "px, 0) scale(" +
+        sx.toFixed(4) + ", " + sy.toFixed(4) + ")";
+    }
+
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) {
+      sceneApp.perf.lastFlipSetupMs = Number((performance.now() - t0).toFixed(2));
+      return;
+    }
+
+    if (which === "blueprint") sceneApp.blueprint.isFlipping = true;
+    else if (which === "ticket") sceneApp.ticket.isFlipping = true;
+
+    el.style.willChange = "transform";
+    el.style.transition = "none";
+    el.style.transform = startTransform;
+    // 提交逆向变换初始帧
+    void el.offsetWidth;
+    sceneApp.perf.lastFlipSetupMs = Number((performance.now() - t0).toFixed(2));
+
+    const finish = function () {
+      cancelHandheldFlip(el, which);
+    };
+    const onEnd = function (ev) {
+      if (ev.target === el && ev.propertyName === "transform") {
+        finish();
+      }
+    };
+    const state = { rafId: null, timerId: null, onEnd: onEnd };
+    el._flipState = state;
+    el.addEventListener("transitionend", onEnd);
+
+    state.rafId = requestAnimationFrame(function () {
+      if (el._flipState !== state) return;
+      state.rafId = null;
+      el.style.transition = "transform 165ms cubic-bezier(0.22, 1, 0.36, 1)";
+      el.style.transform = "";
+      state.timerId = setTimeout(finish, 230);
+    });
+  }
+
   function refreshHandheldBlueprint(force) {
     if (!sceneApp.blueprint.open) return;
     const dom = getDom();
@@ -4935,14 +5095,15 @@
       sceneApp.blueprint.selectedMotorId ||
       null;
 
+    // 缩放状态 (half <-> zoomed) 不再纳入 SVG 重建签名，仅 O(1) 同步交互开关
+    dom.handSldSvg.__alInteractive = Boolean(sceneApp.blueprint.zoomed);
+
     const renderKey =
       sceneApp.snapshotRev +
       "|" +
       (playerCabId || "") +
       "|" +
-      (selectedMotorId || "") +
-      "|" +
-      (sceneApp.blueprint.zoomed ? 1 : 0);
+      (selectedMotorId || "");
 
     if (dom.bpLocBadge && (force || playerCabId !== sceneApp.blueprint.playerCabId)) {
       if (playerCabId) {
@@ -5039,18 +5200,36 @@
       sceneApp.ticket.stowedBlueprintOnZoom = false;
     }
 
+    const wasOpen = sceneApp.blueprint.open;
+    const isFlipZoomToggle = wasOpen && nextOpen && wasZoomed !== nextZoomed;
+
     sceneApp.blueprint.open = nextOpen;
     sceneApp.blueprint.zoomed = nextZoomed;
 
     const dom = getDom();
     if (dom.handBlueprint) {
-      dom.handBlueprint.hidden = !nextOpen;
-      dom.handBlueprint.classList.toggle("is-half", nextOpen && !nextZoomed);
-      dom.handBlueprint.classList.toggle("is-zoomed", nextOpen && nextZoomed);
-      if (!nextOpen || nextZoomed) {
-        dom.handBlueprint.style.setProperty("--bp-sway-x", "0px");
-        dom.handBlueprint.style.setProperty("--bp-sway-y", "0px");
+      const applyBpClasses = function () {
+        dom.handBlueprint.hidden = !nextOpen;
+        dom.handBlueprint.classList.toggle("is-half", nextOpen && !nextZoomed);
+        dom.handBlueprint.classList.toggle("is-zoomed", nextOpen && nextZoomed);
+        if (!nextOpen || nextZoomed) {
+          if (sceneApp.blueprint.lastSwayX !== "0px" || sceneApp.blueprint.lastSwayY !== "0px") {
+            sceneApp.blueprint.lastSwayX = "0px";
+            sceneApp.blueprint.lastSwayY = "0px";
+            dom.handBlueprint.style.setProperty("--bp-sway-x", "0px");
+            dom.handBlueprint.style.setProperty("--bp-sway-y", "0px");
+          }
+        }
+      };
+      if (isFlipZoomToggle) {
+        animateHandheldFlip(dom.handBlueprint, "blueprint", nextZoomed, applyBpClasses);
+      } else {
+        cancelHandheldFlip(dom.handBlueprint, "blueprint");
+        applyBpClasses();
       }
+    }
+    if (dom.handSldSvg) {
+      dom.handSldSvg.__alInteractive = nextZoomed;
     }
     if (dom.hudLayer) {
       dom.hudLayer.classList.toggle("has-half-blueprint", nextOpen && !nextZoomed);
@@ -5073,22 +5252,29 @@
       );
     }
 
-    if (nextOpen && nextZoomed && sceneApp.pointerLocked) {
-      exitPointerLockIfActive();
+    if (nextOpen && nextZoomed) {
+      if (sceneApp.pointerLocked) {
+        if (isInFullscreen3d()) sceneApp.relockPointerAfterZoom = true;
+        exitPointerLockIfActive();
+      }
+    } else if (wasZoomed && !nextZoomed) {
+      if (sceneApp.relockPointerAfterZoom && isInFullscreen3d() && sceneApp.ticket.mode !== "zoomed") {
+        sceneApp.relockPointerAfterZoom = false;
+        requestPointerLockSafe();
+      }
     }
 
     syncBlueprintDcsBar(sceneApp.snapshot);
 
     if (nextOpen) {
-      refreshHandheldBlueprint(true);
-    } else if (modeChanged) {
-      sceneApp.blueprint.lastRenderSig = "";
+      refreshHandheldBlueprint(false);
     }
 
     if (restoreTicketHalf && sceneApp.ticket.mode === "hidden") {
       setTicketState("half", { preserveStow: true });
     }
 
+    sceneApp.perf.lastRayDirty = true;
     return getBlueprintState();
   }
 
@@ -5376,16 +5562,31 @@
       sceneApp.blueprint.stowedTicketOnZoom = false;
     }
 
+    const wasOpen = sceneApp.ticket.mode !== "hidden";
+    const isFlipZoomToggle = wasOpen && isOpen && wasZoomed !== isZoomed;
+
     sceneApp.ticket.mode = nextMode;
 
     const dom = getDom();
     if (dom.handTicket) {
-      dom.handTicket.hidden = !isOpen;
-      dom.handTicket.classList.toggle("is-half", nextMode === "half");
-      dom.handTicket.classList.toggle("is-zoomed", isZoomed);
-      if (nextMode !== "half") {
-        dom.handTicket.style.setProperty("--tk-sway-x", "0px");
-        dom.handTicket.style.setProperty("--tk-sway-y", "0px");
+      const applyTkClasses = function () {
+        dom.handTicket.hidden = !isOpen;
+        dom.handTicket.classList.toggle("is-half", nextMode === "half");
+        dom.handTicket.classList.toggle("is-zoomed", isZoomed);
+        if (nextMode !== "half") {
+          if (sceneApp.ticket.lastSwayX !== "0px" || sceneApp.ticket.lastSwayY !== "0px") {
+            sceneApp.ticket.lastSwayX = "0px";
+            sceneApp.ticket.lastSwayY = "0px";
+            dom.handTicket.style.setProperty("--tk-sway-x", "0px");
+            dom.handTicket.style.setProperty("--tk-sway-y", "0px");
+          }
+        }
+      };
+      if (isFlipZoomToggle) {
+        animateHandheldFlip(dom.handTicket, "ticket", isZoomed, applyTkClasses);
+      } else {
+        cancelHandheldFlip(dom.handTicket, "ticket");
+        applyTkClasses();
       }
     }
     if (dom.hudLayer) {
@@ -5403,14 +5604,21 @@
       dom.tkZoomBtn.textContent = isZoomed ? "半举对照 (E)" : "放大细看 (E)";
     }
 
-    if (isZoomed && sceneApp.pointerLocked) {
-      exitPointerLockIfActive();
+    if (isZoomed) {
+      if (sceneApp.pointerLocked) {
+        if (isInFullscreen3d()) sceneApp.relockPointerAfterZoom = true;
+        exitPointerLockIfActive();
+      }
+    } else if (wasZoomed && !isZoomed) {
+      if (sceneApp.relockPointerAfterZoom && isInFullscreen3d() && !sceneApp.blueprint.zoomed) {
+        sceneApp.relockPointerAfterZoom = false;
+        requestPointerLockSafe();
+      }
     }
 
     if (isOpen) {
-      renderHandheldTicket(sceneApp.snapshot, true);
+      renderHandheldTicket(sceneApp.snapshot, false);
     } else {
-      sceneApp.ticket.lastRenderSig = "";
       clearTicketHint();
     }
 
@@ -5418,6 +5626,7 @@
       setBlueprintState(true, false, { preserveStow: true });
     }
 
+    sceneApp.perf.lastRayDirty = true;
     return getTicketState();
   }
 
@@ -5608,7 +5817,9 @@
     if (!sceneApp.camera || !sceneApp.raycaster || sceneApp.walkableMeshes.length === 0) {
       return null;
     }
-    sceneApp.raycaster.setFromCamera({ x: ndcX, y: ndcY }, sceneApp.camera);
+    const sc = getScratch();
+    sc.v2.set(ndcX, ndcY);
+    sceneApp.raycaster.setFromCamera(sc.v2, sceneApp.camera);
     const hits = sceneApp.raycaster.intersectObjects(sceneApp.walkableMeshes, false);
     if (hits.length > 0 && hits[0].distance <= 24) {
       return {
@@ -5678,7 +5889,9 @@
     if (!sceneApp.camera || !sceneApp.raycaster) return null;
     const cands = collectNearbyProxies(maxCullDist || 5.6);
     if (cands.hits.length === 0) return null;
-    sceneApp.raycaster.setFromCamera({ x: ndcX, y: ndcY }, sceneApp.camera);
+    const sc = getScratch();
+    sc.v2.set(ndcX, ndcY);
+    sceneApp.raycaster.setFromCamera(sc.v2, sceneApp.camera);
     const hits = sceneApp.raycaster.intersectObjects(cands.hits, false);
     if (hits.length > 0 && hits[0].distance <= INTERACT_MAX_DIST + 2.5) {
       return {
@@ -5695,7 +5908,9 @@
     }
     const cands = collectNearbyProxies(4.8);
     if (cands.hotspots.length === 0) return null;
-    sceneApp.raycaster.setFromCamera({ x: ndcX, y: ndcY }, sceneApp.camera);
+    const sc = getScratch();
+    sc.v2.set(ndcX, ndcY);
+    sceneApp.raycaster.setFromCamera(sc.v2, sceneApp.camera);
     const hits = sceneApp.raycaster.intersectObjects(cands.hotspots, false);
     if (hits.length === 0 || hits[0].distance > INTERACT_MAX_DIST) return null;
 
@@ -5880,26 +6095,58 @@
     const dom = getDom();
     if (!dom.crosshair || !dom.aimPrompt) return;
 
-    const ts = typeof nowMs === "number" ? nowMs : performance.now();
-    const raySig = [
-      sceneApp.playerPos.x.toFixed(2),
-      sceneApp.playerPos.z.toFixed(2),
-      sceneApp.yawRad.toFixed(3),
-      sceneApp.pitchRad.toFixed(3),
-      sceneApp.pointerNdc.x.toFixed(3),
-      sceneApp.pointerNdc.y.toFixed(3),
-      sceneApp.pointerInsideCanvas ? 1 : 0,
-      sceneApp.pointerLocked ? 1 : 0,
-      sceneApp.dragging ? 1 : 0,
-      sceneApp.snapshotRev
-    ].join("|");
-
-    if (!force) {
-      if (raySig === sceneApp.perf.lastRaySig) return;
-      if (ts - sceneApp.perf.lastRaycastMs < RAYCAST_THROTTLE_MS) return;
+    // 放大手持图纸或操作票遮挡中央视口时直接跳过 3D 射线检测
+    if (sceneApp.blueprint.zoomed || sceneApp.ticket.mode === "zoomed") {
+      if (sceneApp.hoveredHotspotKey) setHoveredHotspotHighlight(null, null);
+      if (!dom.aimPrompt.hidden) dom.aimPrompt.hidden = true;
+      if (sceneApp.hoverRing && sceneApp.hoverRing.visible) sceneApp.hoverRing.visible = false;
+      if (sceneApp.floorHoverMarker && sceneApp.floorHoverMarker.visible) sceneApp.floorHoverMarker.visible = false;
+      return;
     }
+
+    const ts = typeof nowMs === "number" ? nowMs : performance.now();
+    if (!force && ts - sceneApp.perf.lastRaycastMs < RAYCAST_THROTTLE_MS) {
+      return;
+    }
+
+    // 零内存分配整数脏检（彻底消除每帧字符串模板拼接与 toFixed GC）
+    const s = sceneApp.perf.lastRayState;
+    const r0 = Math.round(sceneApp.playerPos.x * 100);
+    const r1 = Math.round(sceneApp.playerPos.z * 100);
+    const r2 = Math.round(sceneApp.yawRad * 1000);
+    const r3 = Math.round(sceneApp.pitchRad * 1000);
+    const r4 = Math.round(sceneApp.pointerNdc.x * 1000);
+    const r5 = Math.round(sceneApp.pointerNdc.y * 1000);
+    const r6 =
+      (sceneApp.pointerInsideCanvas ? 1 : 0) |
+      (sceneApp.pointerLocked ? 2 : 0) |
+      (sceneApp.dragging ? 4 : 0);
+    const r7 = sceneApp.snapshotRev;
+
+    if (
+      !force &&
+      !sceneApp.perf.lastRayDirty &&
+      s[0] === r0 &&
+      s[1] === r1 &&
+      s[2] === r2 &&
+      s[3] === r3 &&
+      s[4] === r4 &&
+      s[5] === r5 &&
+      s[6] === r6 &&
+      s[7] === r7
+    ) {
+      return;
+    }
+    s[0] = r0;
+    s[1] = r1;
+    s[2] = r2;
+    s[3] = r3;
+    s[4] = r4;
+    s[5] = r5;
+    s[6] = r6;
+    s[7] = r7;
+    sceneApp.perf.lastRayDirty = false;
     sceneApp.perf.lastRaycastMs = ts;
-    sceneApp.perf.lastRaySig = raySig;
 
     const centerHsHit = raycastCenterHotspot();
     const centerHsDesc = centerHsHit
@@ -6161,7 +6408,8 @@
       if (sceneApp.pointerLocked) return;
 
       if (e.pointerType === "mouse") {
-        const rect = host.getBoundingClientRect();
+        sceneApp.hasPointerMoveEvent = true;
+        const rect = sceneApp.hostRect;
         if (rect.width > 0 && rect.height > 0) {
           sceneApp.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
           sceneApp.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -6212,10 +6460,12 @@
         return;
       }
 
-      const rect = host.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        sceneApp.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-        sceneApp.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      if (!sceneApp.hasPointerMoveEvent) {
+        const rect = sceneApp.hostRect;
+        if (rect.width > 0 && rect.height > 0) {
+          sceneApp.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          sceneApp.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        }
       }
 
       if (sceneApp.lookMode === "mouse") {
@@ -6309,6 +6559,7 @@
 
     host.addEventListener("mouseenter", function () {
       sceneApp.pointerInsideCanvas = true;
+      refreshHostRect();
     });
     host.addEventListener("mouseleave", function () {
       sceneApp.pointerInsideCanvas = false;
@@ -6341,6 +6592,11 @@
       cancelAnimationFrame(sceneApp.rafId);
       sceneApp.rafId = null;
     }
+    if (sceneApp.blueprint.pendingRafId !== null) {
+      cancelAnimationFrame(sceneApp.blueprint.pendingRafId);
+      sceneApp.blueprint.pendingRafId = null;
+    }
+    sceneApp.relockPointerAfterZoom = false;
     sceneApp.keysDown = {};
     sceneApp.velX = 0;
     sceneApp.velZ = 0;
@@ -6553,10 +6809,10 @@
       sceneApp.walkDestMarker.ring.scale.set(ws, ws, 1);
     }
 
-    // 3. 柜门开合、HVX 手车摇进摇出、摇孔活门、手枪开关、照明旋钮、铜压板与应急分闸柱塞平滑动画 (仅动画中才刷新对应动态实例!)
+    // 3. 柜门开合、HVX 手车摇进摇出、摇孔活门、手枪开关、照明旋钮、铜压板与应急分闸柱塞平滑动画 (零 GC 缓存遍历)
     const animRate = REDUCED_MOTION ? 1 : Math.min(1, dt * 9.0);
     const fastRate = REDUCED_MOTION ? 1 : Math.min(1, dt * 14.0);
-    const ids = Object.keys(sceneApp.cabinetRecords);
+    const ids = sceneApp.cabinetIdList;
     let anyProxyDirty = false;
     for (let i = 0; i < ids.length; i++) {
       const rec = sceneApp.cabinetRecords[ids[i]];
@@ -6617,10 +6873,10 @@
         updateEarthLeverInstance(rec, rec.currentEarthAngle);
       }
 
-      if (rec.dyn.testLinks) {
-        const lkKeys = Object.keys(rec.dyn.testLinks);
-        for (let j = 0; j < lkKeys.length; j++) {
-          const entry = rec.dyn.testLinks[lkKeys[j]];
+      const linkList = rec.dyn.testLinkList;
+      if (linkList && linkList.length > 0) {
+        for (let j = 0; j < linkList.length; j++) {
+          const entry = linkList[j];
           if (Math.abs(entry.currentAngle - entry.targetAngle) > 0.003) {
             entry.currentAngle += (entry.targetAngle - entry.currentAngle) * fastRate;
             updateBrassBladeInstance(rec, entry, entry.currentAngle);
@@ -6658,25 +6914,47 @@
       }
     }
 
-    // 5. 手持实时图纸 & 右手持倒闸操作票步态微晃动与零开销同步 (仅当举起时执行!)
+    // 5. 手持实时图纸 & 右手持倒闸操作票步态微晃动（静止 0 写入、行走 0.5px 量化、FLIP 缩放期间暂停）
     if (sceneApp.blueprint.open || sceneApp.ticket.mode === "half") {
       const dom = getDom();
       const spd = Math.hypot(sceneApp.velX, sceneApp.velZ);
-      const amp = clamp(spd / PLAYER_WALK_SPEED, 0, 1.15);
+      const amp = spd > 0.05 ? clamp(spd / PLAYER_WALK_SPEED, 0, 1.15) : 0;
       if (sceneApp.blueprint.open) {
-        if (!sceneApp.blueprint.zoomed && !REDUCED_MOTION && dom.handBlueprint) {
-          const sx = (Math.cos(sceneApp.walkBobPhase * 0.5) * 4.5 * amp).toFixed(2) + "px";
-          const sy = (Math.abs(Math.sin(sceneApp.walkBobPhase * 0.5)) * 5.0 * amp).toFixed(2) + "px";
-          dom.handBlueprint.style.setProperty("--bp-sway-x", sx);
-          dom.handBlueprint.style.setProperty("--bp-sway-y", sy);
+        if (!sceneApp.blueprint.zoomed && !sceneApp.blueprint.isFlipping && !REDUCED_MOTION && dom.handBlueprint) {
+          let sx = "0px";
+          let sy = "0px";
+          if (amp > 0.02) {
+            const qx = Math.round(Math.cos(sceneApp.walkBobPhase * 0.5) * 4.5 * amp * 2) / 2;
+            const qy = Math.round(Math.abs(Math.sin(sceneApp.walkBobPhase * 0.5)) * 5.0 * amp * 2) / 2;
+            sx = qx.toFixed(1) + "px";
+            sy = qy.toFixed(1) + "px";
+          }
+          if (sx !== sceneApp.blueprint.lastSwayX || sy !== sceneApp.blueprint.lastSwayY) {
+            sceneApp.blueprint.lastSwayX = sx;
+            sceneApp.blueprint.lastSwayY = sy;
+            dom.handBlueprint.style.setProperty("--bp-sway-x", sx);
+            dom.handBlueprint.style.setProperty("--bp-sway-y", sy);
+          }
         }
-        refreshHandheldBlueprint(false);
+        if (playerMoved) {
+          refreshHandheldBlueprint(false);
+        }
       }
-      if (sceneApp.ticket.mode === "half" && !REDUCED_MOTION && dom.handTicket) {
-        const tx = (-Math.cos(sceneApp.walkBobPhase * 0.5) * 4.2 * amp).toFixed(2) + "px";
-        const ty = (Math.abs(Math.sin(sceneApp.walkBobPhase * 0.5 + 0.6)) * 4.8 * amp).toFixed(2) + "px";
-        dom.handTicket.style.setProperty("--tk-sway-x", tx);
-        dom.handTicket.style.setProperty("--tk-sway-y", ty);
+      if (sceneApp.ticket.mode === "half" && !sceneApp.ticket.isFlipping && !REDUCED_MOTION && dom.handTicket) {
+        let tx = "0px";
+        let ty = "0px";
+        if (amp > 0.02) {
+          const qtx = Math.round(-Math.cos(sceneApp.walkBobPhase * 0.5) * 4.2 * amp * 2) / 2;
+          const qty = Math.round(Math.abs(Math.sin(sceneApp.walkBobPhase * 0.5 + 0.6)) * 4.8 * amp * 2) / 2;
+          tx = qtx.toFixed(1) + "px";
+          ty = qty.toFixed(1) + "px";
+        }
+        if (tx !== sceneApp.ticket.lastSwayX || ty !== sceneApp.ticket.lastSwayY) {
+          sceneApp.ticket.lastSwayX = tx;
+          sceneApp.ticket.lastSwayY = ty;
+          dom.handTicket.style.setProperty("--tk-sway-x", tx);
+          dom.handTicket.style.setProperty("--tk-sway-y", ty);
+        }
       }
     }
 
@@ -6692,11 +6970,17 @@
       }
     }
 
-    // 6. 节流射线检测与高亮框同步 (<= 20 Hz + 仅近距离柜体)
+    // 6. 节流射线检测与高亮框同步 (<= 20 Hz + 仅近距离柜体 + 零分配脏检)
     updateAimFeedback(nowMs, anyProxyDirty);
 
     sceneApp.renderer.render(sceneApp.scene, sceneApp.camera);
-    sceneApp.perf.lastFrameMs = performance.now() - frameStartMs;
+    const frameMs = performance.now() - frameStartMs;
+    sceneApp.perf.lastFrameMs = frameMs;
+    sceneApp.perf.frameSamples[sceneApp.perf.frameSampleIdx] = frameMs;
+    sceneApp.perf.frameSampleIdx = (sceneApp.perf.frameSampleIdx + 1) % sceneApp.perf.frameSamples.length;
+    if (sceneApp.perf.frameSampleCount < sceneApp.perf.frameSamples.length) {
+      sceneApp.perf.frameSampleCount += 1;
+    }
   }
 
   // ==================== 全局 DOM 事件绑定与桥接启动 ====================
@@ -6796,11 +7080,39 @@
     setTimeout(resizeRenderer, 220);
   }
 
+  function isInFullscreen3d() {
+    const dom = getDom();
+    const fsEl = getFullscreenElement();
+    return Boolean(sceneApp.expanded || (dom.roomStage && fsEl === dom.roomStage));
+  }
+
+  function requestPointerLockSafe() {
+    if (!sceneApp.snapshot || sceneApp.snapshot.viewMode !== "3d") return false;
+    if (isCoarsePointerDevice()) return false;
+    if (sceneApp.blueprint.zoomed || sceneApp.ticket.mode === "zoomed") return false;
+    const dom = getDom();
+    if (dom.gameResultModal && !dom.gameResultModal.hidden) return false;
+    if (!dom.canvasHost || typeof dom.canvasHost.requestPointerLock !== "function") return false;
+    if (document.pointerLockElement === dom.canvasHost) return true;
+    try {
+      const p = dom.canvasHost.requestPointerLock();
+      if (p && typeof p.catch === "function") {
+        p.catch(function () {});
+      }
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
   function exitFullscreenMode() {
     const dom = getDom();
     const fsEl = getFullscreenElement();
     const isNativeFs = Boolean(dom.roomStage && fsEl === dom.roomStage);
     sceneApp.expanded = false;
+    sceneApp.wasFullscreenActive = false;
+    sceneApp.relockPointerAfterZoom = false;
+    exitPointerLockIfActive();
     if (isNativeFs || fsEl) {
       try {
         const p = exitDocumentFullscreen();
@@ -6826,16 +7138,28 @@
     }
 
     sceneApp.expanded = true;
+    sceneApp.wasFullscreenActive = true;
     syncFullscreenButtonUi();
     try {
       const p = requestElementFullscreen(dom.roomStage);
-      if (p && typeof p.catch === "function") {
-        p.catch(function () {
+      if (p && typeof p.then === "function") {
+        p.then(function () {
           syncFullscreenButtonUi();
+          if (isInFullscreen3d()) {
+            requestPointerLockSafe();
+          }
+        }).catch(function () {
+          syncFullscreenButtonUi();
+          if (sceneApp.expanded) {
+            requestPointerLockSafe();
+          }
         });
+      } else {
+        requestPointerLockSafe();
       }
     } catch (err) {
       syncFullscreenButtonUi();
+      requestPointerLockSafe();
     }
     focusCanvasHost();
     return true;
@@ -7113,10 +7437,21 @@
     function handleFullscreenChange() {
       const d = getDom();
       const fsEl = getFullscreenElement();
-      if (d.roomStage && fsEl !== d.roomStage) {
+      const isNativeFs = Boolean(d.roomStage && fsEl === d.roomStage);
+      const enteredFs = isNativeFs && !sceneApp.wasFullscreenActive;
+      const exitedFs = !isNativeFs && sceneApp.wasFullscreenActive;
+      if (d.roomStage && !isNativeFs) {
         sceneApp.expanded = false;
       }
+      sceneApp.wasFullscreenActive = isNativeFs || sceneApp.expanded;
+      refreshHostRect();
       syncFullscreenButtonUi();
+      if (enteredFs) {
+        requestPointerLockSafe();
+      } else if (exitedFs) {
+        sceneApp.relockPointerAfterZoom = false;
+        exitPointerLockIfActive();
+      }
     }
 
     document.addEventListener("fullscreenchange", handleFullscreenChange);
@@ -7152,9 +7487,10 @@
       dom.pointerLockBtn.addEventListener("click", function () {
         if (!dom.canvasHost) return;
         if (sceneApp.pointerLocked) {
+          sceneApp.relockPointerAfterZoom = false;
           exitPointerLockIfActive();
-        } else if (dom.canvasHost.requestPointerLock) {
-          dom.canvasHost.requestPointerLock();
+        } else {
+          requestPointerLockSafe();
         }
         focusCanvasHost();
       });
@@ -7405,8 +7741,12 @@
 
       if (code === "KeyM") {
         if (dom.canvasHost) {
-          if (sceneApp.pointerLocked) exitPointerLockIfActive();
-          else if (dom.canvasHost.requestPointerLock) dom.canvasHost.requestPointerLock();
+          if (sceneApp.pointerLocked) {
+            sceneApp.relockPointerAfterZoom = false;
+            exitPointerLockIfActive();
+          } else {
+            requestPointerLockSafe();
+          }
         }
         return;
       }
@@ -7518,15 +7858,37 @@
     },
     getPerfStats: function () {
       const info = sceneApp.renderer ? sceneApp.renderer.info : null;
+      const canvas = sceneApp.renderer ? sceneApp.renderer.domElement : null;
+      const count = sceneApp.perf.frameSampleCount;
+      let avgMs = sceneApp.perf.lastFrameMs;
+      let p95Ms = sceneApp.perf.lastFrameMs;
+      if (count > 0) {
+        const vals = [];
+        let sum = 0;
+        for (let i = 0; i < count; i++) {
+          const v = sceneApp.perf.frameSamples[i];
+          vals.push(v);
+          sum += v;
+        }
+        avgMs = sum / count;
+        vals.sort(function (a, b) { return a - b; });
+        p95Ms = vals[Math.min(count - 1, Math.floor(count * 0.95))];
+      }
       return {
         drawCalls: info && info.render ? info.render.calls : 0,
         triangles: info && info.render ? info.render.triangles : 0,
         geometries: info && info.memory ? info.memory.geometries : 0,
         textures: info && info.memory ? info.memory.textures : 0,
         pixelRatio: sceneApp.renderer ? Number(sceneApp.renderer.getPixelRatio().toFixed(2)) : 1,
+        framebufferPixels: canvas ? Math.round(canvas.width * canvas.height) : 0,
         activeLights: sceneApp.activeLightCount,
         lastFrameMs: Number(sceneApp.perf.lastFrameMs.toFixed(2)),
-        textureRedraws: sceneApp.perf.textureRedraws
+        avgFrameMs: Number(avgMs.toFixed(2)),
+        p95FrameMs: Number(p95Ms.toFixed(2)),
+        lastFlipSetupMs: Number(sceneApp.perf.lastFlipSetupMs.toFixed(2)),
+        textureRedraws: sceneApp.perf.textureRedraws,
+        pointerLocked: Boolean(sceneApp.pointerLocked),
+        fullscreenDefaultPointerLock: true
       };
     },
     toggleBlueprint: function () {

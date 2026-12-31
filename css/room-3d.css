@@ -405,7 +405,6 @@ body.room-3d-fs-lock {
   z-index: 22;
   transform-origin: bottom left;
   transform: perspective(1100px) rotateX(12deg) rotateY(10deg) translate3d(var(--bp-sway-x, 0px), var(--bp-sway-y, 0px), 0);
-  transition: transform 220ms var(--ease-out), width 220ms var(--ease-out), left 220ms var(--ease-out), bottom 220ms var(--ease-out), max-height 220ms var(--ease-out);
 }
 
 .room-hand-blueprint[hidden] {
@@ -434,28 +433,29 @@ body.room-3d-fs-lock {
   flex: 0 1 auto;
   min-height: 0;
   max-height: 100%;
-  padding: 14px 10px 10px;
+  contain: layout style paint;
+  padding: 18px 10px 10px;
   background-color: #2b313a;
   border: 1.5px solid #475569;
   border-radius: 10px 10px 6px 6px;
-  box-shadow: 0 18px 42px rgba(10, 18, 30, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 18px rgba(10, 18, 30, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .room-bp-clip {
   position: absolute;
-  top: -7px;
+  top: 2px;
   left: 50%;
   transform: translateX(-50%);
   width: 112px;
-  height: 18px;
+  height: 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 10px;
   background-color: #4b5563;
   border: 1px solid #94a3b8;
-  border-radius: 5px;
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.42);
+  border-radius: 4px;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.32);
 }
 
 .room-bp-clip-rivet {
@@ -699,7 +699,6 @@ body.room-3d-fs-lock {
   z-index: 22;
   transform-origin: bottom right;
   transform: perspective(1100px) rotateX(11deg) rotateY(-10deg) translate3d(var(--tk-sway-x, 0px), var(--tk-sway-y, 0px), 0);
-  transition: transform 220ms var(--ease-out), width 220ms var(--ease-out), right 220ms var(--ease-out), left 220ms var(--ease-out), bottom 220ms var(--ease-out), max-height 220ms var(--ease-out);
 }
 
 .room-hand-ticket[hidden] {
@@ -729,11 +728,12 @@ body.room-3d-fs-lock {
   min-height: 0;
   max-height: 100%;
   overflow: hidden;
-  padding: 14px 10px 10px;
+  contain: layout style paint;
+  padding: 18px 10px 10px;
   background-color: #2b313a;
   border: 1.5px solid #475569;
   border-radius: 10px 10px 6px 6px;
-  box-shadow: 0 18px 42px rgba(10, 18, 30, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 18px rgba(10, 18, 30, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .room-tk-bar {
@@ -1431,7 +1431,7 @@ body.room-3d-fs-lock {
   }
 
   .room-bp-board {
-    padding: 12px 8px 8px;
+    padding: 18px 8px 8px;
   }
 
   .room-bp-header {
@@ -1493,7 +1493,7 @@ body.room-3d-fs-lock {
   }
 
   .room-tk-board {
-    padding: 12px 8px 8px;
+    padding: 18px 8px 8px;
   }
 
   .room-tk-col-head,

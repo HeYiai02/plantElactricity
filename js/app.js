@@ -60,7 +60,15 @@
       streak: 0,
       recentEventIds: [],
       stats: null
-    }
+    },
+    mainSldRenderCount: 0,
+    handSldRenderCount: 0,
+    handSldCacheHits: 0,
+    mainSldSkippedIn3d: 0,
+    deferredFullscreenFlushes: 0,
+    offscreenPanelsDirty: false,
+    offscreenFlushRafId: null,
+    offscreenFlushTimerId: null
   };
 
   const syncListeners = [];
@@ -3832,12 +3840,29 @@
     targetCabId,
     playerCabId,
     stateOverride,
-    includeAlarms
+    includeAlarms,
+    scopeTag
   ) {
     const s = stateOverride || app.state;
     if (!s) return "";
+    let alarmSig = "-";
+    if (includeAlarms !== false) {
+      const alarmKeys = Object.keys(app.pointAlarms);
+      if (alarmKeys.length === 1) {
+        const k0 = alarmKeys[0];
+        alarmSig = k0 + ":" + app.pointAlarms[k0].count;
+      } else if (alarmKeys.length > 1) {
+        alarmKeys.sort();
+        const ap = [];
+        for (let ai = 0; ai < alarmKeys.length; ai++) {
+          const ak = alarmKeys[ai];
+          ap.push(ak + ":" + app.pointAlarms[ak].count);
+        }
+        alarmSig = ap.join(",");
+      }
+    }
     const parts = [
-      app.viewMode,
+      scopeTag || app.viewMode,
       app.mode,
       app.scenarioIdx,
       selectedCabId || "-",
@@ -3868,16 +3893,7 @@
         );
       }
     }
-    const alarmSig =
-      includeAlarms === false
-        ? "-"
-        : Object.keys(app.pointAlarms)
-            .sort()
-            .map(function (k) {
-              return k + ":" + app.pointAlarms[k].count;
-            })
-            .join(",");
-    parts.push(alarmSig || "-");
+    parts.push(alarmSig);
     return parts.join("|");
   }
 
@@ -3956,6 +3972,7 @@
 
   /**
    * 将实时红/灰一次系统图渲染到任意外部 SVG 容器（供 3D 第一视角手持实时图纸调用）
+   * - 状态签名未变且 opts.force !== true 时仅做 O(1) 交互引用同步，0 次 SVG DOM 重建直接返回 cached: true
    */
   function renderLiveSldInto(svgEl, opts) {
     if (!svgEl || !app.state || !Renderer || typeof Renderer.renderDiagram !== "function") {
@@ -3986,26 +4003,38 @@
       typeof options.onSelectCabinet === "function" ? options.onSelectCabinet : null;
     svgEl.__alOnSelectMotor =
       typeof options.onSelectMotor === "function" ? options.onSelectMotor : null;
-    svgEl.__alLastOpts = {
-      playerCabId: playerCabId,
-      selectedMotorId: selectedMotorId,
-      interactive: svgEl.__alInteractive,
-      onSelectCabinet: svgEl.__alOnSelectCabinet,
-      onSelectMotor: svgEl.__alOnSelectMotor
-    };
+    if (!svgEl.__alLastOpts) {
+      svgEl.__alLastOpts = {
+        playerCabId: playerCabId,
+        selectedMotorId: selectedMotorId,
+        interactive: svgEl.__alInteractive,
+        onSelectCabinet: svgEl.__alOnSelectCabinet,
+        onSelectMotor: svgEl.__alOnSelectMotor
+      };
+    } else {
+      svgEl.__alLastOpts.playerCabId = playerCabId;
+      svgEl.__alLastOpts.selectedMotorId = selectedMotorId;
+      svgEl.__alLastOpts.interactive = svgEl.__alInteractive;
+      svgEl.__alLastOpts.onSelectCabinet = svgEl.__alOnSelectCabinet;
+      svgEl.__alLastOpts.onSelectMotor = svgEl.__alOnSelectMotor;
+    }
     ensureBlueprintSvgDelegation(svgEl);
 
     const sig = computeLiveSldSignature(
       selectedCabId,
       selectedMotorId,
       targetCabId,
-      playerCabId
+      playerCabId,
+      app.state,
+      true,
+      "hand"
     );
     const hasChildren = Boolean(
       (svgEl.childNodes && svgEl.childNodes.length > 0) ||
         (svgEl.children && svgEl.children.length > 0)
     );
     if (!options.force && hasChildren && svgEl.__alLiveSldSig === sig) {
+      app.handSldCacheHits += 1;
       return {
         rendered: false,
         cached: true,
@@ -4026,6 +4055,7 @@
       alarmPoints: Object.assign({}, app.pointAlarms)
     });
     svgEl.__alLiveSldSig = sig;
+    app.handSldRenderCount += 1;
 
     return {
       rendered: true,
@@ -4038,49 +4068,49 @@
     };
   }
 
-  /**
-   * 全量重绘 2D 视图并向 3D 配电间实时广播状态快照
-   */
-  function renderAll(reason) {
-    const simDerived = Engine.evaluateDerived(app.state);
-    checkAndSettleGameRound(simDerived);
+  function is3dFullscreenActive() {
+    if (app.viewMode !== "3d") return false;
+    if (document.fullscreenElement || document.webkitFullscreenElement) return true;
+    if (
+      document.body &&
+      document.body.classList &&
+      document.body.classList.contains("room-3d-fs-lock")
+    ) {
+      return true;
+    }
+    const stage = document.getElementById("room-3d-stage");
+    if (
+      stage &&
+      stage.classList &&
+      (stage.classList.contains("is-expanded") ||
+        stage.classList.contains("is-fullscreen-fallback"))
+    ) {
+      return true;
+    }
+    return false;
+  }
 
+  function cancelOffscreenWorkspaceFlush() {
+    if (app.offscreenFlushRafId !== null) {
+      if (typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(app.offscreenFlushRafId);
+      }
+      app.offscreenFlushRafId = null;
+    }
+    if (app.offscreenFlushTimerId !== null) {
+      clearTimeout(app.offscreenFlushTimerId);
+      app.offscreenFlushTimerId = null;
+    }
+  }
+
+  function flushWorkspacePanels(preSimDerived) {
+    cancelOffscreenWorkspaceFlush();
+    if (!app.state) return;
+    app.offscreenPanelsDirty = false;
+    const simDerived = preSimDerived || Engine.evaluateDerived(app.state);
     const isLiveView = app.viewMode === "live";
     const dispState = getDisplayState();
     const dispDerived = isLiveView ? Engine.evaluateDerived(dispState) : simDerived;
-
-    const curStepIdx = getCurrentStepIndex(simDerived);
-    const sc = getActiveScenario();
-    const targetCabId =
-      !isLiveView && app.mode === "guided" && curStepIdx >= 0 && curStepIdx < sc.steps.length
-        ? sc.steps[curStepIdx].cabId
-        : null;
-
-    const svg = document.getElementById("sld-canvas");
-    if (svg) {
-      const mainSig = computeLiveSldSignature(
-        app.selectedCabId,
-        app.selectedMotorId,
-        targetCabId,
-        null,
-        dispState,
-        !isLiveView
-      );
-      const hasNodes = Boolean(
-        (svg.childNodes && svg.childNodes.length > 0) ||
-          (svg.children && svg.children.length > 0)
-      );
-      if (!hasNodes || svg.__alLiveSldSig !== mainSig) {
-        Renderer.renderDiagram(svg, dispState, dispDerived, {
-          selectedCabId: app.selectedCabId,
-          selectedMotorId: app.selectedMotorId,
-          targetCabId: targetCabId,
-          alarmPoints: isLiveView ? {} : Object.assign({}, app.pointAlarms)
-        });
-        bindSvgNodeEvents(svg);
-        svg.__alLiveSldSig = mainSig;
-      }
-    }
 
     renderLiveStatusToolbar(isLiveView ? dispDerived : null);
     renderGamePanels(simDerived);
@@ -4090,6 +4120,116 @@
     renderCabinetInspector();
     renderLogs();
     renderSldPopover();
+  }
+
+  function render3dFullscreenInStageOverlay(simDerived) {
+    // 3D 全屏态下仅同步屏内可见的 #room-game-hud 与全屏挂载的 #game-result-modal，屏外工作区延迟至单次 rAF 合批
+    const isGameActive = app.mode === "game" && app.viewMode === "3d";
+    const roomGameHud = document.getElementById("room-game-hud");
+    if (roomGameHud) roomGameHud.hidden = !isGameActive;
+
+    if (isGameActive) {
+      const gSnap = buildGameSnapshot(simDerived);
+      if (gSnap.active) {
+        const rRound = document.getElementById("room-game-round");
+        if (rRound) rRound.textContent = "第 " + gSnap.roundNo + " 关";
+        const rTitle = document.getElementById("room-game-title");
+        if (rTitle) rTitle.textContent = gSnap.code + " · " + gSnap.title;
+        const rTimer = document.getElementById("room-game-timer");
+        if (rTimer) rTimer.textContent = gSnap.timerText;
+        const rProg = document.getElementById("room-game-progress");
+        if (rProg) rProg.textContent = gSnap.progressText;
+      }
+    }
+
+    if (app.game.modalOpen) {
+      renderGamePanels(simDerived);
+    } else {
+      const modal = document.getElementById("game-result-modal");
+      if (modal && !modal.hidden) modal.hidden = true;
+    }
+  }
+
+  function scheduleOffscreenWorkspaceFlush() {
+    app.offscreenPanelsDirty = true;
+    if (app.offscreenFlushRafId !== null || app.offscreenFlushTimerId !== null) {
+      return;
+    }
+    function runFlush() {
+      app.offscreenFlushRafId = null;
+      app.offscreenFlushTimerId = null;
+      if (!app.offscreenPanelsDirty || !app.state) return;
+      app.deferredFullscreenFlushes += 1;
+      flushWorkspacePanels(null);
+    }
+    if (typeof window.requestAnimationFrame === "function") {
+      app.offscreenFlushRafId = window.requestAnimationFrame(runFlush);
+    } else {
+      app.offscreenFlushTimerId = setTimeout(runFlush, 16);
+    }
+  }
+
+  /**
+   * 全量重绘 2D 视图并向 3D 配电间实时广播状态快照
+   * - 3D 视图下彻底跳过隐藏的 2D #sld-canvas 重建（消除 900+ SVG 节点阻塞），切回 2D/实况视图时立即补刷
+   * - 3D 全屏态下将屏外底部工作区 DOM 更新合批至单次 requestAnimationFrame，不阻塞当前 3D 交互帧
+   */
+  function renderAll(reason) {
+    const simDerived = Engine.evaluateDerived(app.state);
+    checkAndSettleGameRound(simDerived);
+
+    const is3dView = app.viewMode === "3d";
+    const isLiveView = app.viewMode === "live";
+
+    const svg = document.getElementById("sld-canvas");
+    if (svg) {
+      if (is3dView) {
+        svg.__alDeferredDirty = true;
+        app.mainSldSkippedIn3d += 1;
+      } else {
+        const dispState = getDisplayState();
+        const dispDerived = isLiveView ? Engine.evaluateDerived(dispState) : simDerived;
+        const curStepIdx = getCurrentStepIndex(simDerived);
+        const sc = getActiveScenario();
+        const targetCabId =
+          !isLiveView && app.mode === "guided" && curStepIdx >= 0 && curStepIdx < sc.steps.length
+            ? sc.steps[curStepIdx].cabId
+            : null;
+
+        const mainSig = computeLiveSldSignature(
+          app.selectedCabId,
+          app.selectedMotorId,
+          targetCabId,
+          null,
+          dispState,
+          !isLiveView,
+          app.viewMode
+        );
+        const hasNodes = Boolean(
+          (svg.childNodes && svg.childNodes.length > 0) ||
+            (svg.children && svg.children.length > 0)
+        );
+        if (!hasNodes || svg.__alDeferredDirty || svg.__alLiveSldSig !== mainSig) {
+          Renderer.renderDiagram(svg, dispState, dispDerived, {
+            selectedCabId: app.selectedCabId,
+            selectedMotorId: app.selectedMotorId,
+            targetCabId: targetCabId,
+            alarmPoints: isLiveView ? {} : Object.assign({}, app.pointAlarms)
+          });
+          bindSvgNodeEvents(svg);
+          svg.__alLiveSldSig = mainSig;
+          svg.__alDeferredDirty = false;
+          app.mainSldRenderCount += 1;
+        }
+      }
+    }
+
+    if (is3dFullscreenActive()) {
+      render3dFullscreenInStageOverlay(simDerived);
+      scheduleOffscreenWorkspaceFlush();
+    } else {
+      flushWorkspacePanels(simDerived);
+    }
 
     notifySync(reason || "render", simDerived);
   }
@@ -4134,6 +4274,29 @@
     },
     renderLiveSldInto: function (svgEl, opts) {
       return renderLiveSldInto(svgEl, opts);
+    },
+    getPerfCounters: function () {
+      return {
+        mainSldRenderCount: app.mainSldRenderCount,
+        handSldRenderCount: app.handSldRenderCount,
+        handSldCacheHits: app.handSldCacheHits,
+        mainSldSkippedIn3d: app.mainSldSkippedIn3d,
+        deferredFullscreenFlushes: app.deferredFullscreenFlushes
+      };
+    },
+    resetPerfCounters: function () {
+      app.mainSldRenderCount = 0;
+      app.handSldRenderCount = 0;
+      app.handSldCacheHits = 0;
+      app.mainSldSkippedIn3d = 0;
+      app.deferredFullscreenFlushes = 0;
+      return {
+        mainSldRenderCount: 0,
+        handSldRenderCount: 0,
+        handSldCacheHits: 0,
+        mainSldSkippedIn3d: 0,
+        deferredFullscreenFlushes: 0
+      };
     },
     setViewMode: function (viewMode) {
       const next =
@@ -4381,6 +4544,9 @@
           if (modal && fsHost && modal.parentNode !== fsHost && typeof fsHost.appendChild === "function") {
             fsHost.appendChild(modal);
           }
+        }
+        if (!is3dFullscreenActive() && app.offscreenPanelsDirty) {
+          flushWorkspacePanels(null);
         }
       });
     }
