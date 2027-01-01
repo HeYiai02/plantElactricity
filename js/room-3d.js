@@ -3337,7 +3337,7 @@
 
         if (p.linkedCabId && sceneApp.dynInst) {
           const stripeIdx = sceneApp.dynInst.alloc("dyn_box_basic", assets.unitBoxGeom, assets.dynBoxBasicMat, true);
-          composeBoxMatrix(sc.m4b, 0, 0.05, 0, w + 0.02, 0.06, d - 0.12);
+          composeBoxMatrix(sc.m4b, 0, 0.01, 0, w + 0.02, 0.04, d - 0.12);
           sc.m4.multiplyMatrices(propWorldM4, sc.m4b);
           sceneApp.dynInst.setMatrix("dyn_box_basic", stripeIdx, sc.m4);
           sceneApp.dynInst.setColorHex("dyn_box_basic", stripeIdx, 0x334155);
@@ -3360,7 +3360,7 @@
         paCtx.font = "600 22px 'IBM Plex Sans', sans-serif";
         paCtx.fillText("Schneider Electric", 1000, hdrY + 42);
         paCtx.restore();
-        addPropAtlasQuad(propWorldM4, 0, h - 0.09, d / 2 + 0.036, w + 0.01, 0.14, 512, hdrY, 512, 64);
+        addPropAtlasQuad(propWorldM4, 0, h - 0.09, d / 2 + 0.0375, w + 0.01, 0.14, 512, hdrY, 512, 64);
 
         const bayW = w / 3;
         for (let b = 0; b < 3; b++) {
@@ -3383,7 +3383,7 @@
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, w / 2 - bayW * 0.5, h - 0.52, d / 2 + 0.012, 0.8, 0.62, 0.024, 0x262b30);
 
         const hmiPlane = new THREE.PlaneGeometry(0.74, 0.55);
-        const hmiLocalM4 = composeBoxMatrix(new THREE.Matrix4(), w / 2 - bayW * 0.5, h - 0.52, d / 2 + 0.026, 1, 1, 1);
+        const hmiLocalM4 = composeBoxMatrix(new THREE.Matrix4(), w / 2 - bayW * 0.5, h - 0.52, d / 2 + 0.027, 1, 1, 1);
         const hmiFinalM4 = new THREE.Matrix4().multiplyMatrices(propWorldM4, hmiLocalM4);
         const hu0 = hmiSlot * 0.5 + 1.5 / 640;
         const hu1 = (hmiSlot + 1) * 0.5 - 1.5 / 640;
@@ -3461,13 +3461,13 @@
         });
       } else if (p.kind === "double_door_rodent") {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0x2f353d);
-        addPropPart("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, 0, h / 2, d / 2 + 0.01, 0.03, h, 0.03, 0x111827);
+        addPropPart("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, 0, h / 2, d / 2 + 0.012, 0.03, h - 0.004, 0.024, 0x111827);
         addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, 0, 0.225, d / 2 + 0.06, w + 0.06, 0.45, 0.06, 0xcbd5e1);
-        addPropPart("prop_col_guard", assets.unitBoxGeom, hazardGuardMat, 0, 0.45, d / 2 + 0.06, w + 0.07, 0.06, 0.07);
+        addPropPart("prop_col_guard", assets.unitBoxGeom, hazardGuardMat, 0, 0.482, d / 2 + 0.06, w + 0.07, 0.06, 0.07);
       } else if (p.kind === "precision_ac") {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, 0.09, 0, w + 0.08, 0.18, d + 0.08, 0xeab308);
-        addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, 0, 0.18 + (h - 0.18) / 2, 0, w, h - 0.18, d, 0xc5cdd6);
-        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h * 0.65, d / 2 + 0.01, w * 0.76, h * 0.42, 0.01, 0x334155);
+        addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, 0, 0.182 + (h - 0.182) / 2, 0, w, h - 0.182, d, 0xc5cdd6);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h * 0.65, d / 2 + 0.012, w * 0.76, h * 0.42, 0.012, 0x334155);
       } else if (p.kind === "ppe_cabinet_pair") {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0x1d4ed8);
         const ppeCanvas = createPpeCabinetCanvas();
@@ -3489,7 +3489,7 @@
         ].forEach(function (lp) {
           addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, lp[0], (h - 0.06) / 2, lp[1], 0.05, h - 0.06, 0.05, 0x475569);
         });
-        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, -0.24, h + 0.02, 0.05, 0.32, 0.04, 0.24, 0xc92a2a);
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, -0.24, h + 0.022, 0.05, 0.32, 0.04, 0.24, 0xc92a2a);
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0.12, 0.46, 0.52, 0.46, 0.06, 0.46, 0x1e242b);
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0.12, 0.72, 0.72, 0.44, 0.48, 0.05, 0x1e242b);
         addPropPart("static_cyl_y", assets.unitCylYGeom, assets.instMatteStdMat, 0.12, 0.22, 0.52, 0.045, 0.42, 0.045, 0x1e242b);
@@ -4048,14 +4048,23 @@
     const midH = 0.84;
     const topH = h - lowH - midH;
 
-    // 1. 柜体三段钢壳 + 中部手车空腔 + 4 只不锈钢合页 (全合批至静态 InstancedMesh)
-    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH / 2, 0, seamW, lowH, d, 0xd6dadf);
-    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH + midH + topH / 2, 0, seamW, topH, d, 0xd6dadf);
+    // 1. 柜体单体整幅灰白后背钢板 + 前段三段钢壳 + 严格内缩中腔暗色内衬 (彻底消除柜背暗块、共面 Z-fighting 与接缝细线!)
+    const rearPlateD = 0.05;
+    const frontBodyD = d - rearPlateD;
+    const frontBodyZ = rearPlateD / 2;
+    // 单体整高整宽灰白后背钢板 (背面齐平 z = -d/2，全高 h 无任何横竖接缝与缝隙!)
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, -d / 2 + rearPlateD / 2, seamW, h, rearPlateD, 0xd6dadf);
+    // 前段下柜体与上柜体 (背面齐平 -d/2 + 0.05，与后背钢板零重叠、零共面)
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH / 2, frontBodyZ, seamW, lowH, frontBodyD, 0xd6dadf);
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH + midH + topH / 2, frontBodyZ, seamW, topH, frontBodyD, 0xd6dadf);
     const sideThick = 0.055;
-    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, -seamW / 2 + sideThick / 2, lowH + midH / 2, 0, sideThick, midH, d, 0xd6dadf);
-    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, seamW / 2 - sideThick / 2, lowH + midH / 2, 0, sideThick, midH, d, 0xd6dadf);
-    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH + midH / 2, -d / 2 + 0.11, seamW, midH, 0.22, 0x1f252e);
-    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH + 0.015, 0, seamW - 0.1, 0.03, d - 0.08, 0x1f252e);
+    // 左右侧板 (背面同样齐平 -d/2 + 0.05，上下留 1mm 净距防远距斜视微闪)
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, -seamW / 2 + sideThick / 2, lowH + midH / 2, frontBodyZ, sideThick, midH - 0.002, frontBodyD, 0xd6dadf);
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, seamW / 2 - sideThick / 2, lowH + midH / 2, frontBodyZ, sideThick, midH - 0.002, frontBodyD, 0xd6dadf);
+    // 内腔暗色后内衬 (严格内缩至整幅背板内侧 z: -d/2+0.075 .. -d/2+0.215，距背板/侧板/上下板均 >= 6mm，不遮挡母线发光条与手车工作位)
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH + midH / 2, -d / 2 + 0.145, seamW - sideThick * 2 - 0.012, midH - 0.012, 0.14, 0x1f252e);
+    // 内腔暗色底板 (底面抬高至 lowH + 0.008，严防与下段顶面 lowH 共面闪烁)
+    addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, lowH + 0.022, 0.03, seamW - sideThick * 2 - 0.012, 0.028, d - 0.18, 0x1f252e);
 
     [0.24, 0.94, 1.42, 2.02].forEach(function (hy) {
       addCabStatic("static_cyl_y", assets.unitCylYGeom, assets.instMetalStdMat, -seamW / 2 + 0.004, hy, d / 2 + 0.008, 0.008, 0.072, 0.008, 0xc8cdd2);
