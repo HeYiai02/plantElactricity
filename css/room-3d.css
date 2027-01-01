@@ -32,9 +32,9 @@
 }
 
 .room-sens-select {
-  min-width: 108px;
+  min-width: 104px;
   min-height: 32px;
-  padding: 0.25rem 0.55rem;
+  padding: 0.25rem 0.52rem;
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary);
@@ -43,6 +43,10 @@
   border-radius: 4px;
   cursor: pointer;
   transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.room-perf-select {
+  min-width: 104px;
 }
 
 .room-sens-select:hover {

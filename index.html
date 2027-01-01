@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261231r19">
-  <link rel="stylesheet" href="css/room-3d.css?v=20261231r19">
+  <link rel="stylesheet" href="css/styles.css?v=20270101r20">
+  <link rel="stylesheet" href="css/room-3d.css?v=20270101r20">
 </head>
 <body>
   <header class="site-header">
@@ -186,6 +186,11 @@
                 <option value="low">灵敏度: 低</option>
                 <option value="medium" selected>灵敏度: 中</option>
                 <option value="high">灵敏度: 高</option>
+              </select>
+              <select id="room-perf-mode-select" class="control-select room-sens-select room-perf-select" aria-label="三维渲染性能档位" title="切换三维帧率自适应渲染档位">
+                <option value="auto" selected>性能: 流畅</option>
+                <option value="turbo">性能: 极速</option>
+                <option value="high">性能: 清晰</option>
               </select>
             </div>
             <div class="room-toolbar-hint">
@@ -512,15 +517,15 @@
     </div>
   </div>
 
-  <script defer src="js/topology-data.js?v=20261231r19"></script>
-  <script defer src="js/power-engine.js?v=20261231r19"></script>
-  <script defer src="js/scenarios.js?v=20261231r19"></script>
-  <script defer src="js/plant-store.js?v=20261231r19"></script>
-  <script defer src="js/game-engine.js?v=20261231r19"></script>
-  <script defer src="js/diagram-renderer.js?v=20261231r19"></script>
-  <script defer src="js/room-logic.js?v=20261231r19"></script>
-  <script defer src="js/app.js?v=20261231r19"></script>
-  <script defer src="js/vendor/three.min.js?v=20261231r19"></script>
-  <script defer src="js/room-3d.js?v=20261231r19"></script>
+  <script defer src="js/topology-data.js?v=20270101r20"></script>
+  <script defer src="js/power-engine.js?v=20270101r20"></script>
+  <script defer src="js/scenarios.js?v=20270101r20"></script>
+  <script defer src="js/plant-store.js?v=20270101r20"></script>
+  <script defer src="js/game-engine.js?v=20270101r20"></script>
+  <script defer src="js/diagram-renderer.js?v=20270101r20"></script>
+  <script defer src="js/room-logic.js?v=20270101r20"></script>
+  <script defer src="js/app.js?v=20270101r20"></script>
+  <script defer src="js/vendor/three.min.js?v=20270101r20"></script>
+  <script defer src="js/room-3d.js?v=20270101r20"></script>
 </body>
 </html>

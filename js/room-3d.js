@@ -20,6 +20,9 @@
   const HVX_CULL_MOVE_THRESHOLD_SQ = 0.4 * 0.4;
   const MOUSE_SENS_STORAGE_KEY = "al_3d_mouse_sens";
   const MOUSE_SENS_PRESETS = { low: 0.7, medium: 1.0, high: 1.45 };
+  const PERF_MODE_STORAGE_KEY = "al_3d_perf_mode";
+  const DRS_STEPS = [1.0, 0.88, 0.78, 0.68, 0.65];
+  const DRS_CHECK_INTERVAL_MS = 900;
   const INTERACT_MAX_DIST = 5.4;
   const RAYCAST_THROTTLE_MS = 50; // <= 20 Hz 节流射线检测
 
@@ -174,7 +177,158 @@
   }
 
   /**
-   * 构造合并 UV 浮雕几何体：1 个 Draw Call + 1 张 768x900 贴图同时渲染上部低压门 + 凸起 3D 继电器/电表/CD40/CVD + 下部电缆室门面！
+   * 构造沿 Y 轴、省略底盖的 6 段圆柱 (16 面替代原 32 面，视觉一致且大幅降低铰链/报警底座/极柱面数)
+   */
+  function buildTopCappedCylYGeometry(radius, height, radialSegs) {
+    const r = radius || 1;
+    const h = height || 1;
+    const halfH = h / 2;
+    const segs = radialSegs || 6;
+    const pos = [];
+    const norm = [];
+    const uv = [];
+    const indices = [];
+
+    for (let i = 0; i <= segs; i++) {
+      const t = (i / segs) * Math.PI * 2;
+      const cx = Math.cos(t);
+      const cz = Math.sin(t);
+      pos.push(cx * r, -halfH, cz * r, cx * r, halfH, cz * r);
+      norm.push(cx, 0, cz, cx, 0, cz);
+      uv.push(i / segs, 0, i / segs, 1);
+    }
+    for (let i = 0; i < segs; i++) {
+      const b = i * 2;
+      indices.push(b, b + 3, b + 1, b, b + 2, b + 3);
+    }
+
+    const capBase = pos.length / 3;
+    for (let i = 0; i < segs; i++) {
+      const t = (i / segs) * Math.PI * 2;
+      const cx = Math.cos(t);
+      const cz = Math.sin(t);
+      pos.push(cx * r, halfH, cz * r);
+      norm.push(0, 1, 0);
+      uv.push(0.5 + cx * 0.5, 0.5 + cz * 0.5);
+    }
+    for (let i = 1; i < segs - 1; i++) {
+      indices.push(capBase, capBase + i + 1, capBase + i);
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+    geom.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    geom.setIndex(indices);
+    return geom;
+  }
+
+  /**
+   * 构造沿 Z 轴、省略柜门内部不可见背盖的 6 段圆柱 (16 面替代原 14 段 56 面，大幅降低 450+ 圆柱实例总面数)
+   */
+  function buildFrontCappedCylZGeometry(radialSegs) {
+    const segs = radialSegs || 6;
+    const pos = [];
+    const norm = [];
+    const uv = [];
+    const indices = [];
+
+    // 1. 侧面环带 (z: -0.5 .. +0.5)
+    for (let i = 0; i <= segs; i++) {
+      const t = (i / segs) * Math.PI * 2;
+      const cx = Math.cos(t);
+      const cy = Math.sin(t);
+      pos.push(cx, cy, -0.5, cx, cy, 0.5);
+      norm.push(cx, cy, 0, cx, cy, 0);
+      uv.push(i / segs, 0, i / segs, 1);
+    }
+    for (let i = 0; i < segs; i++) {
+      const b = i * 2;
+      indices.push(b, b + 1, b + 3, b, b + 3, b + 2);
+    }
+
+    // 2. 前端面盖板 (z = +0.5，面向走廊可见，扇形三角仅 segs - 2 面)
+    const capBase = pos.length / 3;
+    for (let i = 0; i < segs; i++) {
+      const t = (i / segs) * Math.PI * 2;
+      const cx = Math.cos(t);
+      const cy = Math.sin(t);
+      pos.push(cx, cy, 0.5);
+      norm.push(0, 0, 1);
+      uv.push(0.5 + cx * 0.5, 0.5 + cy * 0.5);
+    }
+    for (let i = 1; i < segs - 1; i++) {
+      indices.push(capBase, capBase + i, capBase + i + 1);
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+    geom.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    geom.setIndex(indices);
+    return geom;
+  }
+
+  /**
+   * 通用合批 BufferGeometry 累加器：将多个变换后网格（可重映射 UV）合并为单 Draw Call 静态缓冲
+   */
+  function createMergedGeomBuilder() {
+    return { pos: [], norm: [], uv: [], indices: [] };
+  }
+
+  function appendGeometryTransformed(builder, geom, worldMatrix, uvRemapFn) {
+    const posAttr = geom.getAttribute("position");
+    if (!posAttr) return 0;
+    const normAttr = geom.getAttribute("normal");
+    const uvAttr = geom.getAttribute("uv");
+    const indexAttr = geom.getIndex();
+    const baseVert = builder.pos.length / 3;
+    const v = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    const normalMat = new THREE.Matrix3().getNormalMatrix(worldMatrix);
+
+    for (let i = 0; i < posAttr.count; i++) {
+      v.fromBufferAttribute(posAttr, i).applyMatrix4(worldMatrix);
+      builder.pos.push(v.x, v.y, v.z);
+      if (normAttr) {
+        n.fromBufferAttribute(normAttr, i).applyMatrix3(normalMat).normalize();
+      } else {
+        n.set(0, 0, 1);
+      }
+      builder.norm.push(n.x, n.y, n.z);
+      let u = uvAttr ? uvAttr.getX(i) : 0;
+      let vv = uvAttr ? uvAttr.getY(i) : 0;
+      if (uvRemapFn) {
+        const res = uvRemapFn(u, vv, i, n.x, n.y, n.z);
+        u = res[0];
+        vv = res[1];
+      }
+      builder.uv.push(u, vv);
+    }
+
+    if (indexAttr) {
+      for (let i = 0; i < indexAttr.count; i++) {
+        builder.indices.push(baseVert + indexAttr.getX(i));
+      }
+    } else {
+      for (let i = 0; i < posAttr.count; i++) {
+        builder.indices.push(baseVert + i);
+      }
+    }
+    return baseVert;
+  }
+
+  function finalizeMergedGeometry(builder) {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(builder.pos, 3));
+    geom.setAttribute("normal", new THREE.Float32BufferAttribute(builder.norm, 3));
+    geom.setAttribute("uv", new THREE.Float32BufferAttribute(builder.uv, 2));
+    geom.setIndex(builder.indices);
+    return geom;
+  }
+
+  /**
+   * 构造合并 UV 浮雕几何体：1 个 Draw Call + 图集子格同时渲染上部低压门 + 凸起 3D 继电器/电表/CD40/CVD + 下部电缆室门面！
    * 局部坐标系 Y 直接对应柜体 root 高度 (y=0 地面)，Z=0 对应 frontFaceZ
    */
   function buildCabinetFrontReliefGeometry(uW, topH, lowH, midH, layout) {
@@ -318,6 +472,9 @@
       tex.wrapT = THREE.RepeatWrapping;
       tex.repeat.set(repeatX || 1, repeatY || 1);
     }
+    if (sceneApp && Array.isArray(sceneApp.allTextures)) {
+      sceneApp.allTextures.push(tex);
+    }
     return tex;
   }
 
@@ -411,62 +568,44 @@
     return createCanvasTexture(c, repeatX || 1, repeatY || 1);
   }
 
-  function createInsulatingMatTexture(tapeStyle, worldW, worldD) {
-    const pxPerMeter = 120;
-    const cw = clamp(Math.round((worldW || 1.0) * pxPerMeter), 128, 768);
-    const ch = clamp(Math.round((worldD || 2.0) * pxPerMeter), 128, 768);
-    const c = makeCanvas(cw, ch);
+  /**
+   * 8 块砖红绝缘胶垫共享单张 512x512 图集贴图 (上 384px 砖红防滑橡胶，下 128px 红白斜纹警示边带)
+   */
+  function createSharedInsulatingMatTexture() {
+    const c = makeCanvas(512, 512);
     const ctx = c.getContext("2d");
-    // 实景砖红色绝缘胶垫 #9A4A3E
+
+    // 顶部区域 y: 0..384 (v: 0.25..1.0): 实景砖红色绝缘胶垫防滑细纹 #9A4A3E
     ctx.fillStyle = "#9A4A3E";
-    ctx.fillRect(0, 0, cw, ch);
-
-    // 细密防滑条纹
-    ctx.fillStyle = "rgba(65, 24, 18, 0.22)";
-    const horiz = cw > ch;
-    if (horiz) {
-      for (let y = 10; y < ch - 10; y += 6) {
-        ctx.fillRect(10, y, cw - 20, 2);
-      }
-    } else {
-      for (let x = 10; x < cw - 10; x += 6) {
-        ctx.fillRect(x, 10, 2, ch - 20);
-      }
+    ctx.fillRect(0, 0, 512, 384);
+    ctx.fillStyle = "rgba(65, 24, 18, 0.24)";
+    for (let x = 6; x < 512; x += 8) {
+      ctx.fillRect(x, 0, 2, 384);
     }
 
-    // 边缘红白斜纹警示胶带 (10kV 配电室绝缘胶垫)，保持固定真实物理宽度 (~7cm)
-    const c1 = "#DC2626";
-    const c2 = "#F8FAFC";
-    const border = 9;
-
-    function drawStripeRect(rx, ry, rw, rh) {
-      ctx.save();
+    // 底部区域 y: 384..512 (v: 0.0..0.25): 红白斜纹警示胶带条
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 384, 512, 128);
+    ctx.clip();
+    ctx.fillStyle = "#DC2626";
+    ctx.fillRect(0, 384, 512, 128);
+    ctx.fillStyle = "#F8FAFC";
+    const step = 64;
+    for (let x = -160; x < 720; x += step) {
       ctx.beginPath();
-      ctx.rect(rx, ry, rw, rh);
-      ctx.clip();
-      ctx.fillStyle = c1;
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.fillStyle = c2;
-      const step = 18;
-      for (let d = -rh - 30; d < rw + rh + 30; d += step) {
-        ctx.beginPath();
-        ctx.moveTo(rx + d, ry + rh);
-        ctx.lineTo(rx + d + step / 2, ry + rh);
-        ctx.lineTo(rx + d + step / 2 + rh, ry);
-        ctx.lineTo(rx + d + rh, ry);
-        ctx.closePath();
-        ctx.fill();
-      }
-      ctx.restore();
+      ctx.moveTo(x, 512);
+      ctx.lineTo(x + 32, 512);
+      ctx.lineTo(x + 32 + 128, 384);
+      ctx.lineTo(x + 128, 384);
+      ctx.closePath();
+      ctx.fill();
     }
-
-    drawStripeRect(0, 0, cw, border);
-    drawStripeRect(0, ch - border, cw, border);
-    drawStripeRect(0, 0, border, ch);
-    drawStripeRect(cw - border, 0, border, ch);
+    ctx.restore();
 
     const tex = createCanvasTexture(c, 1, 1);
-    tex.anisotropy = Math.max(1, sceneApp.maxAnisotropy || 4);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
     return tex;
   }
 
@@ -522,7 +661,7 @@
     return createCanvasTexture(c, 1, 1);
   }
 
-  function createSldWallboardTexture() {
+  function createSldWallboardCanvas() {
     const c = makeCanvas(1024, 384);
     const ctx = c.getContext("2d");
     ctx.fillStyle = "#F8FAFC";
@@ -603,10 +742,10 @@
     ctx.font = "600 15px 'Noto Sans SC', sans-serif";
     ctx.fillText("严禁 10kV / 0.4kV 并列合环 · 单路进线最多带两段母线 · 严格执行五防与 2选1 措施锁", 512, 346);
 
-    return createCanvasTexture(c);
+    return c;
   }
 
-  function createDcAuxBankTexture() {
+  function createDcAuxBankCanvas() {
     const c = makeCanvas(1024, 512);
     const ctx = c.getContext("2d");
     ctx.fillStyle = "#D8DCE0";
@@ -695,10 +834,10 @@
       }
     });
 
-    return createCanvasTexture(c);
+    return c;
   }
 
-  function createReactorPairTexture(label, sublabel) {
+  function createReactorPairCanvas(label, sublabel) {
     const c = makeCanvas(512, 512);
     const ctx = c.getContext("2d");
     ctx.fillStyle = "#DCDEDB";
@@ -747,10 +886,10 @@
       ctx.fillText(sublabel, 256, 496);
     }
 
-    return createCanvasTexture(c);
+    return c;
   }
 
-  function createPpeCabinetTexture() {
+  function createPpeCabinetCanvas() {
     const c = makeCanvas(512, 512);
     const ctx = c.getContext("2d");
     // 实景宝蓝色框架 + 浅灰柜体
@@ -816,7 +955,7 @@
       }
     });
 
-    return createCanvasTexture(c);
+    return c;
   }
 
   function paintVfdHmiCanvas(canvas, unitLabel, derived, state) {
@@ -948,18 +1087,47 @@
       shininess: 48
     });
 
-    // 共享缓存几何体 (跨全部 28 面柜与房间建筑 InstancedMesh 复用，保障极低 Draw Call 与 60FPS+)
+    // 共享缓存低模几何体 (跨全部 28 面柜与房间建筑 InstancedMesh 复用，总三角面压降至 <= 28,500)
     const unitBoxGeom = new THREE.BoxGeometry(1, 1, 1);
     const unitPlaneGeom = new THREE.PlaneGeometry(1, 1);
-    const unitCylZGeom = new THREE.CylinderGeometry(1, 1, 1, 14);
-    unitCylZGeom.rotateX(Math.PI / 2);
-    const unitCylYGeom = new THREE.CylinderGeometry(1, 1, 1, 12);
+    const unitCylZGeom = buildFrontCappedCylZGeometry(6);
+    const unitCylYGeom = buildTopCappedCylYGeometry(1, 1, 6);
     const semSquareGeom = new THREE.PlaneGeometry(0.04, 0.04);
-    const semCircleGeom = new THREE.CircleGeometry(0.0165, 16);
-    const lampDomeGeom = new THREE.SphereGeometry(0.0125, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2);
+    const semCircleGeom = new THREE.CircleGeometry(0.0165, 10);
+    const lampDomeGeom = new THREE.SphereGeometry(0.0125, 6, 3, 0, Math.PI * 2, 0, Math.PI / 2);
     lampDomeGeom.rotateX(Math.PI / 2);
-    const poleGeom = new THREE.CylinderGeometry(0.072, 0.072, 0.44, 12);
+    const poleGeom = buildTopCappedCylYGeometry(0.072, 0.44, 6);
     const midDoorCutoutGeom = buildMidDoorCutoutGeometry(0.886, 0.84, 0.24, 0.26, 0.145);
+
+    // 合并 2选1 金钥匙 (轴杆 + 环柄 = 1 个几何体 1 DC)
+    const keyBuilder = createMergedGeomBuilder();
+    const shaftG = new THREE.BoxGeometry(0.01, 0.01, 0.042);
+    appendGeometryTransformed(keyBuilder, shaftG, new THREE.Matrix4());
+    shaftG.dispose();
+    const bowG = new THREE.TorusGeometry(0.026, 0.007, 6, 12);
+    const bowM4 = new THREE.Matrix4().makeTranslation(0, 0, 0.036);
+    appendGeometryTransformed(keyBuilder, bowG, bowM4);
+    bowG.dispose();
+    const mergedKeyGeom = finalizeMergedGeometry(keyBuilder);
+
+    // 合并中门开启动态钢背板 (仅在某柜门打开时随 dynMidDoorMesh 显示，常态关门 0 顶点/0 DC!)
+    const doorBackBuilder = createMergedGeomBuilder();
+    function addDoorBackBox(lx, ly, lz, sx, sy, sz) {
+      const bg = new THREE.BoxGeometry(sx, sy, sz);
+      appendGeometryTransformed(doorBackBuilder, bg, new THREE.Matrix4().makeTranslation(lx, ly, lz));
+      bg.dispose();
+    }
+    const dbW = 0.886;
+    const dbMidH = 0.84;
+    const dbWinY = 0.24;
+    const dbWinH = 0.26;
+    const dbTopH = dbMidH - (dbWinY + dbWinH);
+    const dbSideW = 0.145;
+    addDoorBackBox(dbW / 2, dbWinY + dbWinH + dbTopH / 2, 0.012, dbW, dbTopH, 0.0235);
+    addDoorBackBox(dbW / 2, dbWinY / 2, 0.012, dbW, dbWinY, 0.0235);
+    addDoorBackBox(dbSideW / 2, dbWinY + dbWinH / 2, 0.012, dbSideW, dbWinH, 0.0235);
+    addDoorBackBox(dbW - dbSideW / 2, dbWinY + dbWinH / 2, 0.012, dbSideW, dbWinH, 0.0235);
+    const midDoorBackGeom = finalizeMergedGeometry(doorBackBuilder);
 
     const instMatteStdMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     const instMetalStdMat = new THREE.MeshPhongMaterial({
@@ -975,8 +1143,20 @@
       specular: 0x94a3b8,
       shininess: 52
     });
+    const dynBoxMatteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const dynBoxMetalMat = new THREE.MeshPhongMaterial({
+      color: 0xffffff,
+      specular: 0xcbd5e1,
+      shininess: 68
+    });
+    const dynBoxBasicMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const dynCylZMat = new THREE.MeshPhongMaterial({
+      color: 0xffffff,
+      specular: 0xe2e8f0,
+      shininess: 82
+    });
 
-    // 模块级共享离屏仪器画布，用于零分配绘入各柜合并前门画布的 3D 凸起子贴图区域
+    // 模块级共享离屏仪器画布，用于零分配绘入各柜前门图集子格
     const scratchCanvases = {
       relay: makeCanvas(320, 440),
       meter: makeCanvas(256, 256),
@@ -984,28 +1164,37 @@
       cvd: makeCanvas(256, 128)
     };
 
-    // 共享缓存信号灯箱贴图与材质 (全站 28 面柜共 6 个动态 InstancedMesh = 6 Draw Calls)
-    function buildSemTex(kind, mode) {
-      const c = makeCanvas(96, 96);
-      paintSemaphoreCanvas(c, kind, mode);
-      return createCanvasTexture(c);
-    }
-    const semTextures = {
-      truck_red: buildSemTex("truck", "red"),
-      truck_green: buildSemTex("truck", "green"),
-      breaker_red_vertical: buildSemTex("breaker", "red_vertical"),
-      breaker_green_horizontal: buildSemTex("breaker", "green_horizontal"),
-      earth_red_vertical: buildSemTex("earth", "red_vertical"),
-      earth_green_horizontal: buildSemTex("earth", "green_horizontal")
-    };
-    const semInstMats = {
-      truck_red: new THREE.MeshBasicMaterial({ map: semTextures.truck_red }),
-      truck_green: new THREE.MeshBasicMaterial({ map: semTextures.truck_green }),
-      breaker_red_vertical: new THREE.MeshBasicMaterial({ map: semTextures.breaker_red_vertical }),
-      breaker_green_horizontal: new THREE.MeshBasicMaterial({ map: semTextures.breaker_green_horizontal }),
-      earth_red_vertical: new THREE.MeshBasicMaterial({ map: semTextures.earth_red_vertical }),
-      earth_green_horizontal: new THREE.MeshBasicMaterial({ map: semTextures.earth_green_horizontal })
-    };
+    // 6 种信号灯箱图标打包至 1 张 384x256 共享图集 (3x2 格，1 Texture + 1 Draw Call 覆盖全站 84 只信号灯!)
+    const semAtlasCanvas = makeCanvas(384, 256);
+    const semAtlasCtx = semAtlasCanvas.getContext("2d");
+    const semSlotDefs = [
+      { key: "truck_red", kind: "truck", mode: "red", col: 0, row: 0 },
+      { key: "truck_green", kind: "truck", mode: "green", col: 1, row: 0 },
+      { key: "breaker_red_vertical", kind: "breaker", mode: "red_vertical", col: 2, row: 0 },
+      { key: "breaker_green_horizontal", kind: "breaker", mode: "green_horizontal", col: 0, row: 1 },
+      { key: "earth_red_vertical", kind: "earth", mode: "red_vertical", col: 1, row: 1 },
+      { key: "earth_green_horizontal", kind: "earth", mode: "green_horizontal", col: 2, row: 1 }
+    ];
+    const semSlotUvs = {};
+    const semPadU = 1.5 / 384;
+    const semPadV = 1.5 / 256;
+    semSlotDefs.forEach(function (sd) {
+      semAtlasCtx.save();
+      semAtlasCtx.beginPath();
+      semAtlasCtx.rect(sd.col * 128, sd.row * 128, 128, 128);
+      semAtlasCtx.clip();
+      semAtlasCtx.translate(sd.col * 128, sd.row * 128);
+      paintSemaphoreToContext(semAtlasCtx, sd.kind, sd.mode);
+      semAtlasCtx.restore();
+      semSlotUvs[sd.key] = {
+        u0: sd.col / 3 + semPadU,
+        u1: (sd.col + 1) / 3 - semPadU,
+        v0: 1 - (sd.row + 1) / 2 + semPadV,
+        v1: 1 - sd.row / 2 - semPadV
+      };
+    });
+    const semAtlasTex = createCanvasTexture(semAtlasCanvas);
+    const semAtlasMat = new THREE.MeshBasicMaterial({ map: semAtlasTex, alphaTest: 0.45 });
 
     SHARED_CAB_ASSETS = {
       steelMat: steelMat,
@@ -1031,8 +1220,13 @@
       lotoBlueMat: lotoBlueMat,
       poleMat: poleMat,
       chassisMat: chassisMat,
-      semTextures: semTextures,
-      semInstMats: semInstMats,
+      semAtlasTex: semAtlasTex,
+      semAtlasMat: semAtlasMat,
+      semSlotUvs: semSlotUvs,
+      dynBoxMatteMat: dynBoxMatteMat,
+      dynBoxMetalMat: dynBoxMetalMat,
+      dynBoxBasicMat: dynBoxBasicMat,
+      dynCylZMat: dynCylZMat,
       unitBoxGeom: unitBoxGeom,
       unitPlaneGeom: unitPlaneGeom,
       unitCylZGeom: unitCylZGeom,
@@ -1040,6 +1234,8 @@
       semSquareGeom: semSquareGeom,
       semCircleGeom: semCircleGeom,
       midDoorCutoutGeom: midDoorCutoutGeom,
+      midDoorBackGeom: midDoorBackGeom,
+      mergedKeyGeom: mergedKeyGeom,
       instMatteStdMat: instMatteStdMat,
       instMetalStdMat: instMetalStdMat,
       instBasicWhiteMat: instBasicWhiteMat,
@@ -1707,16 +1903,35 @@
   /**
    * 6. 高清绘制发光指示信号灯箱 (Ψ 手车 / | 或 - 断路器 / 圆形接地刀)
    */
-  function paintSemaphoreCanvas(canvas, kind, mode) {
-    const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.fillStyle = "#1E2227";
-    ctx.fillRect(0, 0, w, h);
-
-    const s = w / 128;
+  function paintSemaphoreToContext(ctx, kind, mode) {
     ctx.save();
-    ctx.scale(s, s);
+    if (kind === "earth") {
+      ctx.clearRect(0, 0, 128, 128);
+      ctx.beginPath();
+      ctx.arc(64, 64, 60, 0, Math.PI * 2);
+      ctx.fillStyle = "#1E2227";
+      ctx.fill();
+      const isClosed = mode === "red_vertical";
+      const col = isClosed ? "#FF3333" : "#00E65B";
+      ctx.beginPath();
+      ctx.arc(64, 64, 52, 0, Math.PI * 2);
+      ctx.fillStyle = isClosed ? "rgba(255, 51, 51, 0.28)" : "rgba(0, 230, 91, 0.26)";
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.fillStyle = col;
+      if (isClosed) {
+        ctx.fillRect(56, 22, 16, 84);
+      } else {
+        ctx.fillRect(22, 56, 84, 16);
+      }
+      ctx.restore();
+      return;
+    }
+
+    ctx.fillStyle = "#1E2227";
+    ctx.fillRect(0, 0, 128, 128);
     if (kind === "truck") {
       const isRed = mode === "red";
       const col = isRed ? "#FF3333" : "#00E65B";
@@ -1745,38 +1960,23 @@
       } else {
         ctx.fillRect(18, 55, 92, 18);
       }
-    } else if (kind === "earth") {
-      const isClosed = mode === "red_vertical";
-      const col = isClosed ? "#FF3333" : "#00E65B";
-      ctx.beginPath();
-      ctx.arc(64, 64, 54, 0, Math.PI * 2);
-      ctx.fillStyle = isClosed ? "rgba(255, 51, 51, 0.28)" : "rgba(0, 230, 91, 0.26)";
-      ctx.fill();
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 6;
-      ctx.stroke();
-      ctx.fillStyle = col;
-      if (isClosed) {
-        ctx.fillRect(56, 22, 16, 84);
-      } else {
-        ctx.fillRect(22, 56, 84, 16);
-      }
     }
     ctx.restore();
   }
 
   /**
-   * 7. 高清绘制 EvoPact HVX 真空断路器手车正面机构面板 (透过玻璃观察窗完整展示 00093 计数器 + 黄⬆ + 红I/绿O)
+   * 7. 高清绘制 EvoPact HVX 真空断路器手车正面机构面板至图集指定格 (256x128)
    */
-  function paintHvxFasciaCanvas(canvas, vis) {
-    const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
+  function paintHvxFasciaToSlot(ctx, slotX, slotY, slotW, slotH, vis) {
     const fascia = vis.hvxFascia || {};
     const lit = Boolean(fascia.interiorLit || vis.mvLightOn);
 
     ctx.save();
-    ctx.scale(w / 512, h / 256);
+    ctx.beginPath();
+    ctx.rect(slotX, slotY, slotW, slotH);
+    ctx.clip();
+    ctx.translate(slotX, slotY);
+    ctx.scale(slotW / 512, slotH / 256);
 
     // 金属机构底板 (柜内照明灯打开时呈暖白明亮反射质感)
     ctx.fillStyle = lit ? "#CACAC4" : "#80878F";
@@ -2318,10 +2518,13 @@
   /**
    * 9B. 合并绘制 PIX 中门完整一体高清贴图 (768x728 -> 逻辑 1024x970)，1 张贴图 + 1 个 Draw Call 无缝环绕玻璃观察窗！
    */
-  function paintPixMiddleDoorCanvas(canvas, vis) {
-    const ctx = canvas.getContext("2d");
+  function paintPixMiddleDoorToSlot(ctx, slotX, slotY, slotW, slotH, vis) {
     ctx.save();
-    ctx.scale(canvas.width / 1024, canvas.height / 970);
+    ctx.beginPath();
+    ctx.rect(slotX, slotY, slotW, slotH);
+    ctx.clip();
+    ctx.translate(slotX, slotY);
+    ctx.scale(slotW / 1024, slotH / 970);
     const w = 1024;
     const h = 970;
     const topH = 393; // y: 0.50..0.84
@@ -2655,10 +2858,13 @@
   /**
    * 11. 合并绘制整柜固定前门 (上部低压室 + 凸起仪器面 + 下部电缆室) 至单张 768x900 画布
    */
-  function paintCabinetFrontCanvas(canvas, vis, layout) {
-    const ctx = canvas.getContext("2d");
+  function paintCabinetFrontToSlot(ctx, slotX, slotY, slotW, slotH, vis, layout) {
     ctx.save();
-    ctx.scale(canvas.width / 768, canvas.height / 900);
+    ctx.beginPath();
+    ctx.rect(slotX, slotY, slotW, slotH);
+    ctx.clip();
+    ctx.translate(slotX, slotY);
+    ctx.scale(slotW / 768, slotH / 900);
     paintPixUpperRegion(ctx, 768, 640, vis, layout);
     ctx.fillStyle = "#5A616A";
     ctx.fillRect(0, 640, 768, 4);
@@ -2774,7 +2980,21 @@
       lastGameClockSyncMs: 0
     },
 
+    hwMaxAnisotropy: 4,
     maxAnisotropy: 4,
+    perfMode: "auto",
+    drsScale: 1.0,
+    drsLowStreak: 0,
+    drsHighStreak: 0,
+    lastDrsCheckMs: 0,
+    atlasCount: 0,
+    staticFrozenCount: 0,
+    allTextures: [],
+    frontAtlases: [],
+    midDoorAtlases: [],
+    hvxAtlas: null,
+    semBatch: null,
+    dynamicSceneObjs: null,
     mouseSensPreset: "medium",
     mouseSensScale: 1.0,
     lastHvxCullPos: { x: 9999, z: 9999 },
@@ -2883,6 +3103,7 @@
       pointerLockBtn: document.getElementById("room-pointer-lock-btn"),
       resetViewBtn: document.getElementById("room-reset-view-btn"),
       mouseSensSelect: document.getElementById("room-mouse-sens-select"),
+      perfModeSelect: document.getElementById("room-perf-mode-select"),
       crosshair: document.getElementById("room-crosshair"),
       aimPrompt: document.getElementById("room-aim-prompt"),
       handSlot: document.getElementById("room-hand-slot"),
@@ -2926,18 +3147,28 @@
     batcher.add("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, composeBoxMatrix(sc.m4, 0.32, 0.004, hallCz, 0.07, 0.002, lineLenMain), 0xeab308);
     batcher.add("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, composeBoxMatrix(sc.m4, -3.75, 0.004, hallCz + 0.3, 0.07, 0.002, Math.max(4, hallD - 4.4)), 0xeab308);
 
-    // 3. 封闭矩形四周围护墙体 (跳过 invisibleCollider)
+    // 3. 封闭矩形四周围护墙体合批为 1 个 BufferGeometry + 共享 1 张墙面贴图 (5 DC / 5 Tex -> 1 DC / 1 Tex)
+    const wallsBuilder = createMergedGeomBuilder();
+    const wallBoxMat4 = new THREE.Matrix4();
     (cfg.walls || []).forEach(function (w) {
       if (w.invisibleCollider) return;
-      const span = Math.max(w.width, w.depth);
-      const wt = wallTex.clone();
-      wt.needsUpdate = true;
-      wt.repeat.set(Math.max(1, Math.round(span / 3.2)), 1);
-      const mat = new THREE.MeshLambertMaterial({ map: wt });
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w.width, w.height, w.depth), mat);
-      mesh.position.set(w.x, w.height / 2, w.z);
-      scene.add(mesh);
+      const box = new THREE.BoxGeometry(w.width, w.height, w.depth);
+      const repX = Math.max(1, Math.round(w.width / 3.2));
+      const repZ = Math.max(1, Math.round(w.depth / 3.2));
+      wallBoxMat4.makeTranslation(w.x, w.height / 2, w.z);
+      appendGeometryTransformed(wallsBuilder, box, wallBoxMat4, function (u, v, idx, nx, ny, nz) {
+        const rep = Math.abs(nx) > 0.5 ? repZ : repX;
+        return [u * rep, v];
+      });
+      box.dispose();
     });
+    if (wallsBuilder.pos.length > 0) {
+      const mergedWallsMesh = new THREE.Mesh(
+        finalizeMergedGeometry(wallsBuilder),
+        new THREE.MeshLambertMaterial({ map: wallTex })
+      );
+      scene.add(mergedWallsMesh);
+    }
 
     // 4. 矩形工业顶棚、混凝土顶梁、冷白 LED 灯带、架空桥架 (全部合批入 InstancedMesh) 与黄色消防管道
     const mainCeil = new THREE.Mesh(new THREE.PlaneGeometry(hallW, hallD), ceilingMat);
@@ -2978,23 +3209,59 @@
     // 防止 yellowMat 未使用警告
     void yellowMat;
 
-    // 5. 砖红色绝缘胶垫 (8块精准匹配 10kV 段间断开)
+    // 5. 8 块砖红绝缘胶垫合批为 1 个 BufferGeometry + 共享 1 张贴图 (8 DC / 8 Tex -> 1 DC / 1 Tex，四周统一 7.5cm 红白边带)
+    const sharedMatTex = createSharedInsulatingMatTexture();
+    const matsBuilder = createMergedGeomBuilder();
+    const matM4 = new THREE.Matrix4();
+    const matV = new THREE.Vector3();
+    function pushMatQuad(x0, z0, x1, z1, u0, v0, u1, v1, rotUv90) {
+      const base = matsBuilder.pos.length / 3;
+      const pts = rotUv90
+        ? [
+            [x0, 0.012, z1, u0, v0],
+            [x1, 0.012, z1, u0, v1],
+            [x1, 0.012, z0, u1, v1],
+            [x0, 0.012, z0, u1, v0]
+          ]
+        : [
+            [x0, 0.012, z1, u0, v0],
+            [x1, 0.012, z1, u1, v0],
+            [x1, 0.012, z0, u1, v1],
+            [x0, 0.012, z0, u0, v1]
+          ];
+      for (let k = 0; k < 4; k++) {
+        matV.set(pts[k][0], pts[k][1], pts[k][2]).applyMatrix4(matM4);
+        matsBuilder.pos.push(matV.x, matV.y, matV.z);
+        matsBuilder.norm.push(0, 1, 0);
+        matsBuilder.uv.push(pts[k][3], pts[k][4]);
+      }
+      matsBuilder.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
     (cfg.mats || []).forEach(function (m) {
-      const matTex = createInsulatingMatTexture(
-        m.tapeStyle || "red_white",
-        m.width,
-        m.depth
-      );
-      const matMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(m.width, 0.012, m.depth),
-        new THREE.MeshLambertMaterial({ map: matTex })
-      );
-      matMesh.position.set(m.x, 0.006, m.z);
-      matMesh.rotation.y = m.rotationY || 0;
-      matMesh.userData.walkable = true;
-      scene.add(matMesh);
-      sceneApp.walkableMeshes.push(matMesh);
+      composeBoxMatrix(matM4, m.x, 0, m.z, 1, 1, 1, 0, m.rotationY || 0, 0);
+      const hw = m.width / 2;
+      const hd = m.depth / 2;
+      const bw = Math.min(0.075, hw * 0.28, hd * 0.28);
+      const repW = Math.max(1, m.width / 0.36);
+      const repD = Math.max(1, m.depth / 0.36);
+      // 中心砖红橡胶面 (v: 0.27..0.98)
+      pushMatQuad(-hw + bw, -hd + bw, hw - bw, hd - bw, 0, 0.27, Math.max(1, m.width), 0.98, false);
+      // 南北横边红白警示边带 (u 沿 X，v 沿 Z)
+      pushMatQuad(-hw, -hd, hw, -hd + bw, 0, 0.02, repW, 0.23, false);
+      pushMatQuad(-hw, hd - bw, hw, hd, 0, 0.02, repW, 0.23, false);
+      // 东西纵边红白警示边带 (旋转 90° UV：u 沿 Z 延展，v 沿 X 跨带，斜纹清晰零发粉!)
+      pushMatQuad(-hw, -hd + bw, -hw + bw, hd - bw, 0, 0.02, repD, 0.23, true);
+      pushMatQuad(hw - bw, -hd + bw, hw, hd - bw, 0, 0.02, repD, 0.23, true);
     });
+    if (matsBuilder.pos.length > 0) {
+      const mergedMatsMesh = new THREE.Mesh(
+        finalizeMergedGeometry(matsBuilder),
+        new THREE.MeshLambertMaterial({ map: sharedMatTex })
+      );
+      mergedMatsMesh.userData.walkable = true;
+      scene.add(mergedMatsMesh);
+      sceneApp.walkableMeshes.push(mergedMatsMesh);
+    }
   }
 
   function buildRoomProps(scene, cfg, batcher) {
@@ -3005,9 +3272,36 @@
     const hazardGuardMat = new THREE.MeshBasicMaterial({ map: hazardYB });
     const vfdLouverTex = createVfdLouverTexture();
     const vfdLouverMat = new THREE.MeshLambertMaterial({ map: vfdLouverTex });
-    const sldBoardTex = createSldWallboardTexture();
-    const dcBankTex = createDcAuxBankTexture();
-    const ppeTex = createPpeCabinetTexture();
+
+    // 静态陈设立面图集 (1024x2048，打包 DC屏 + 2x电抗器柜 + PPE工器具柜 + 2xVFD眉牌 + 一次图挂板 = 1 DC / 1 Tex!)
+    const propAtlasW = 1024;
+    const propAtlasH = 2048;
+    const propAtlasCanvas = makeCanvas(propAtlasW, propAtlasH);
+    const paCtx = propAtlasCanvas.getContext("2d");
+    const propAtlasBuilder = createMergedGeomBuilder();
+    let reactorSlotIdx = 0;
+
+    function addPropAtlasQuad(worldM4, lx, ly, lz, qw, qh, px, py, pw, ph) {
+      const padU = 1.5 / propAtlasW;
+      const padV = 1.5 / propAtlasH;
+      const u0 = px / propAtlasW + padU;
+      const u1 = (px + pw) / propAtlasW - padU;
+      const v0 = 1 - (py + ph) / propAtlasH + padV;
+      const v1 = 1 - py / propAtlasH - padV;
+      const plane = new THREE.PlaneGeometry(qw, qh);
+      const localM4 = composeBoxMatrix(new THREE.Matrix4(), lx, ly, lz, 1, 1, 1);
+      const finalM4 = new THREE.Matrix4().multiplyMatrices(worldM4, localM4);
+      appendGeometryTransformed(propAtlasBuilder, plane, finalM4, function (u, v) {
+        return [u0 + u * (u1 - u0), v0 + v * (v1 - v0)];
+      });
+      plane.dispose();
+    }
+
+    // 两台 VFD 实时 HMI 屏合批为 1 张 640x256 共享动态贴图 + 1 个 2-Quad 网格 (2 DC / 2 Tex -> 1 DC / 1 Tex!)
+    const sharedHmiCanvas = makeCanvas(640, 256);
+    const sharedHmiTex = createCanvasTexture(sharedHmiCanvas);
+    const sharedHmiBuilder = createMergedGeomBuilder();
+    const sharedHmiTempCanvas = makeCanvas(320, 256);
 
     (cfg.props || []).forEach(function (p) {
       const g = new THREE.Group();
@@ -3038,41 +3332,35 @@
       let needsGroup = false;
 
       if (p.kind === "bus_bridge") {
-        // 架空封闭母线桥 (灰色钢壳合批 + 底部带电指示条)
+        // 架空封闭母线桥 (灰色钢壳静态合批 + 底部带电指示条并入 dyn_box_basic 动态染色池，省 2 DC!)
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xc5cbd2);
 
-        const stripe = new THREE.Mesh(
-          new THREE.BoxGeometry(w + 0.02, 0.06, d - 0.12),
-          new THREE.MeshLambertMaterial({ color: 0x334155, emissive: 0x000000 })
-        );
-        stripe.position.set(0, 0.05, 0);
-        g.add(stripe);
-        needsGroup = true;
-        if (p.linkedCabId) {
-          sceneApp.busBridgeIndicators[p.linkedCabId] = stripe;
+        if (p.linkedCabId && sceneApp.dynInst) {
+          const stripeIdx = sceneApp.dynInst.alloc("dyn_box_basic", assets.unitBoxGeom, assets.dynBoxBasicMat, true);
+          composeBoxMatrix(sc.m4b, 0, 0.05, 0, w + 0.02, 0.06, d - 0.12);
+          sc.m4.multiplyMatrices(propWorldM4, sc.m4b);
+          sceneApp.dynInst.setMatrix("dyn_box_basic", stripeIdx, sc.m4);
+          sceneApp.dynInst.setColorHex("dyn_box_basic", stripeIdx, 0x334155);
+          sceneApp.busBridgeIndicators[p.linkedCabId] = stripeIdx;
         }
       } else if (p.kind === "vfd_atv1200") {
-        // 施耐德 ATV 1200C-S 三柜宽中压变频器本体 + 顶部标识 + 22 片滤网合批 + 实时 HMI 屏
+        // 施耐德 ATV 1200C-S 三柜宽中压变频器本体 + 顶部标识入 propAtlas + 22 片滤网合批 + 实时 HMI 屏
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xdcdedb);
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h - 0.09, d / 2 + 0.012, w + 0.01, 0.14, 0.045, 0x1e8242);
 
-        const vfdHdrCanvas = makeCanvas(512, 64);
-        const vhCtx = vfdHdrCanvas.getContext("2d");
-        vhCtx.fillStyle = "#1E8242";
-        vhCtx.fillRect(0, 0, 512, 64);
-        vhCtx.fillStyle = "#FFFFFF";
-        vhCtx.font = "700 28px 'IBM Plex Sans', sans-serif";
-        vhCtx.textAlign = "left";
-        vhCtx.fillText((p.vsiUnit === "vsi2" ? "2# " : "1# ") + "ATV 1200C-S", 24, 42);
-        vhCtx.textAlign = "right";
-        vhCtx.font = "600 22px 'IBM Plex Sans', sans-serif";
-        vhCtx.fillText("Schneider Electric", 488, 42);
-        const hdrFace = new THREE.Mesh(
-          new THREE.PlaneGeometry(w + 0.01, 0.14),
-          new THREE.MeshLambertMaterial({ map: createCanvasTexture(vfdHdrCanvas) })
-        );
-        hdrFace.position.set(0, h - 0.09, d / 2 + 0.036);
-        g.add(hdrFace);
+        const hdrY = p.vsiUnit === "vsi2" ? 1152 : 1024;
+        paCtx.save();
+        paCtx.fillStyle = "#1E8242";
+        paCtx.fillRect(512, hdrY, 512, 64);
+        paCtx.fillStyle = "#FFFFFF";
+        paCtx.font = "700 28px 'IBM Plex Sans', sans-serif";
+        paCtx.textAlign = "left";
+        paCtx.fillText((p.vsiUnit === "vsi2" ? "2# " : "1# ") + "ATV 1200C-S", 536, hdrY + 42);
+        paCtx.textAlign = "right";
+        paCtx.font = "600 22px 'IBM Plex Sans', sans-serif";
+        paCtx.fillText("Schneider Electric", 1000, hdrY + 42);
+        paCtx.restore();
+        addPropAtlasQuad(propWorldM4, 0, h - 0.09, d / 2 + 0.036, w + 0.01, 0.14, 512, hdrY, 512, 64);
 
         const bayW = w / 3;
         for (let b = 0; b < 3; b++) {
@@ -3087,39 +3375,41 @@
           addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, bx, 0.14, d / 2 + 0.01, bayW - 0.22, 0.07, 0.016, 0x1e2227);
         }
 
-        // 右门 10寸 Magelis 实时频率触摸屏 + 黄色护圈红色蘑菇头急停按钮
-        const hmiCanvas = makeCanvas(320, 256);
-        paintVfdHmiCanvas(hmiCanvas, p.vsiUnit || "vsi1", null, null);
-        const hmiTex = createCanvasTexture(hmiCanvas);
+        // 右门 10寸 Magelis 实时频率触摸屏 (2 台合批入 1 张 640x256 动态贴图与 1 个网格) + 急停按钮
+        const unitKey = p.vsiUnit || "vsi1";
+        const hmiSlot = unitKey === "vsi2" ? 1 : 0;
+        paintVfdHmiCanvas(sharedHmiTempCanvas, unitKey, null, null);
+        sharedHmiCanvas.getContext("2d").drawImage(sharedHmiTempCanvas, hmiSlot * 320, 0);
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, w / 2 - bayW * 0.5, h - 0.52, d / 2 + 0.012, 0.8, 0.62, 0.024, 0x262b30);
-        const hmiMesh = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.74, 0.55),
-          new THREE.MeshBasicMaterial({ map: hmiTex })
-        );
-        hmiMesh.position.set(w / 2 - bayW * 0.5, h - 0.52, d / 2 + 0.026);
-        g.add(hmiMesh);
-        needsGroup = true;
+
+        const hmiPlane = new THREE.PlaneGeometry(0.74, 0.55);
+        const hmiLocalM4 = composeBoxMatrix(new THREE.Matrix4(), w / 2 - bayW * 0.5, h - 0.52, d / 2 + 0.026, 1, 1, 1);
+        const hmiFinalM4 = new THREE.Matrix4().multiplyMatrices(propWorldM4, hmiLocalM4);
+        const hu0 = hmiSlot * 0.5 + 1.5 / 640;
+        const hu1 = (hmiSlot + 1) * 0.5 - 1.5 / 640;
+        appendGeometryTransformed(sharedHmiBuilder, hmiPlane, hmiFinalM4, function (u, v) {
+          return [hu0 + u * (hu1 - hu0), v];
+        });
+        hmiPlane.dispose();
 
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, w / 2 - bayW * 0.5 - 0.24, h - 0.94, d / 2 + 0.014, 0.11, 0.11, 0.02, 0xfacc15);
         addPropPart("static_cyl_z", assets.unitCylZGeom, assets.instMatteStdMat, w / 2 - bayW * 0.5 - 0.24, h - 0.94, d / 2 + 0.032, 0.03, 0.03, 0.03, 0xdc2626);
 
         sceneApp.vfdHmiUpdaters.push({
-          unit: p.vsiUnit || "vsi1",
-          canvas: hmiCanvas,
-          texture: hmiTex,
+          unit: unitKey,
+          slot: hmiSlot,
+          tempCanvas: sharedHmiTempCanvas,
+          atlasCanvas: sharedHmiCanvas,
+          texture: sharedHmiTex,
           lastSig: ""
         });
       } else if (p.kind === "vfd_reactor_pair") {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xdcdedb);
-        const front = new THREE.Mesh(
-          new THREE.PlaneGeometry(w - 0.02, h - 0.04),
-          new THREE.MeshLambertMaterial({
-            map: createReactorPairTexture(p.label, p.sublabel)
-          })
-        );
-        front.position.set(0, h / 2, d / 2 + 0.01);
-        g.add(front);
-        needsGroup = true;
+        const rCanvas = createReactorPairCanvas(p.label, p.sublabel);
+        const rx = (reactorSlotIdx % 2) * 512;
+        reactorSlotIdx += 1;
+        paCtx.drawImage(rCanvas, rx, 512, 512, 512);
+        addPropAtlasQuad(propWorldM4, 0, h / 2, d / 2 + 0.01, w - 0.02, h - 0.04, rx, 512, 512, 512);
       } else if (p.kind === "handcart_trolley_bay") {
         const pad = new THREE.Mesh(
           new THREE.PlaneGeometry(w + 0.25, d + 0.25),
@@ -3149,20 +3439,16 @@
         // 黄色双层绝缘踏台 + 橙色反光安全锥
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, -0.78, 0.18, 0.42, 0.42, 0.36, 0.34, 0xeab308);
         const cone = new THREE.Mesh(
-          new THREE.ConeGeometry(0.14, 0.48, 12),
+          new THREE.ConeGeometry(0.14, 0.48, 8),
           new THREE.MeshLambertMaterial({ color: 0xf97316 })
         );
         cone.position.set(0.78, 0.24, 0.42);
         g.add(cone);
       } else if (p.kind === "dc_aux_bank") {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xd4d8dc);
-        const front = new THREE.Mesh(
-          new THREE.PlaneGeometry(w - 0.02, h - 0.02),
-          new THREE.MeshLambertMaterial({ map: dcBankTex })
-        );
-        front.position.set(0, h / 2, d / 2 + 0.01);
-        g.add(front);
-        needsGroup = true;
+        const dcCanvas = createDcAuxBankCanvas();
+        paCtx.drawImage(dcCanvas, 0, 0, 1024, 512);
+        addPropAtlasQuad(propWorldM4, 0, h / 2, d / 2 + 0.01, w - 0.02, h - 0.02, 0, 0, 1024, 512);
       } else if (p.kind === "structural_column") {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xedf0f3);
         [
@@ -3177,27 +3463,16 @@
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0x2f353d);
         addPropPart("static_basic_box", assets.unitBoxGeom, assets.instBasicWhiteMat, 0, h / 2, d / 2 + 0.01, 0.03, h, 0.03, 0x111827);
         addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, 0, 0.225, d / 2 + 0.06, w + 0.06, 0.45, 0.06, 0xcbd5e1);
-
-        const topTrim = new THREE.Mesh(
-          new THREE.BoxGeometry(w + 0.07, 0.06, 0.07),
-          new THREE.MeshBasicMaterial({ map: createHazardStripeTexture("#EAB308", "#1E242B", 8, 1) })
-        );
-        topTrim.position.set(0, 0.45, d / 2 + 0.06);
-        g.add(topTrim);
-        needsGroup = true;
+        addPropPart("prop_col_guard", assets.unitBoxGeom, hazardGuardMat, 0, 0.45, d / 2 + 0.06, w + 0.07, 0.06, 0.07);
       } else if (p.kind === "precision_ac") {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, 0.09, 0, w + 0.08, 0.18, d + 0.08, 0xeab308);
         addPropPart("static_metal_box", assets.unitBoxGeom, assets.instMetalStdMat, 0, 0.18 + (h - 0.18) / 2, 0, w, h - 0.18, d, 0xc5cdd6);
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h * 0.65, d / 2 + 0.01, w * 0.76, h * 0.42, 0.01, 0x334155);
       } else if (p.kind === "ppe_cabinet_pair") {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0x1d4ed8);
-        const front = new THREE.Mesh(
-          new THREE.PlaneGeometry(w - 0.02, h - 0.02),
-          new THREE.MeshLambertMaterial({ map: ppeTex })
-        );
-        front.position.set(0, h / 2, d / 2 + 0.01);
-        g.add(front);
-        needsGroup = true;
+        const ppeCanvas = createPpeCabinetCanvas();
+        paCtx.drawImage(ppeCanvas, 0, 1024, 512, 512);
+        addPropAtlasQuad(propWorldM4, 0, h / 2, d / 2 + 0.01, w - 0.02, h - 0.02, 0, 1024, 512, 512);
 
         // 旁侧两台红色推车式干粉灭火器 (合批)
         [-w / 2 - 0.34, -w / 2 - 0.72].forEach(function (ex) {
@@ -3219,13 +3494,10 @@
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0.12, 0.72, 0.72, 0.44, 0.48, 0.05, 0x1e242b);
         addPropPart("static_cyl_y", assets.unitCylYGeom, assets.instMatteStdMat, 0.12, 0.22, 0.52, 0.045, 0.42, 0.045, 0x1e242b);
       } else if (p.kind === "sld_wallboard") {
-        const board = new THREE.Mesh(
-          new THREE.BoxGeometry(w, h, d),
-          new THREE.MeshLambertMaterial({ map: sldBoardTex })
-        );
-        board.position.y = h / 2;
-        g.add(board);
-        needsGroup = true;
+        addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0x334155);
+        const sldCanvas = createSldWallboardCanvas();
+        paCtx.drawImage(sldCanvas, 0, 1536, 1024, 384);
+        addPropAtlasQuad(propWorldM4, 0, h / 2, d / 2 + 0.008, w, h, 0, 1536, 1024, 384);
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, w / 2 + 0.65, 0.12, 0.1, 0.72, 1.15, 0.22, 0xdc2626);
       } else {
         addPropPart("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, 0, h / 2, 0, w, h, d, 0xd1d5db);
@@ -3235,9 +3507,312 @@
         scene.add(g);
       }
     });
+
+    if (propAtlasBuilder.pos.length > 0) {
+      const propAtlasTex = createCanvasTexture(propAtlasCanvas);
+      const propAtlasMesh = new THREE.Mesh(
+        finalizeMergedGeometry(propAtlasBuilder),
+        new THREE.MeshLambertMaterial({ map: propAtlasTex })
+      );
+      scene.add(propAtlasMesh);
+      sceneApp.atlasCount += 1;
+    }
+
+    if (sharedHmiBuilder.pos.length > 0) {
+      sharedHmiTex.needsUpdate = true;
+      const sharedHmiMesh = new THREE.Mesh(
+        finalizeMergedGeometry(sharedHmiBuilder),
+        new THREE.MeshBasicMaterial({ map: sharedHmiTex })
+      );
+      scene.add(sharedHmiMesh);
+    }
   }
 
-  // ==================== 28 面 10kV / VSI 高精度实体 3D 凸起开关柜建模 (InstancedMesh + 合并浮雕贴图) ====================
+  // ==================== 28 面开关柜图集系统与 8 池合一动态实例管理 ====================
+
+  function initCabinetAtlases() {
+    const compactTex = isTouchOnlyMobileDevice() || window.innerWidth <= 900;
+    const frontSize = compactTex ? 1024 : 2048;
+    const midSize = compactTex ? 1024 : 2048;
+    const assets = getSharedCabinetAssets();
+
+    // 1. 4 张 cabFront 纹理图集 (每张 4x2 = 8 格，支持 32 面柜)
+    const frontAtlases = [];
+    for (let a = 0; a < 4; a++) {
+      const canvas = makeCanvas(frontSize, frontSize);
+      const tex = createCanvasTexture(canvas);
+      const mat = new THREE.MeshLambertMaterial({ map: tex });
+      frontAtlases.push({
+        index: a,
+        canvas: canvas,
+        ctx: canvas.getContext("2d"),
+        tex: tex,
+        mat: mat,
+        width: frontSize,
+        height: frontSize,
+        cols: 4,
+        rows: 2,
+        cellW: frontSize / 4,
+        cellH: frontSize / 2,
+        builder: createMergedGeomBuilder(),
+        mesh: null,
+        dirty: false
+      });
+    }
+
+    // 2. 2 张 midDoor 纹理图集 (每张 4x4 = 16 格，闭门合批网格 + 开门零开销切换动态门)
+    const midDoorAtlases = [];
+    for (let a = 0; a < 2; a++) {
+      const canvas = makeCanvas(midSize, midSize);
+      const tex = createCanvasTexture(canvas);
+      const mat = new THREE.MeshLambertMaterial({ map: tex });
+      midDoorAtlases.push({
+        index: a,
+        canvas: canvas,
+        ctx: canvas.getContext("2d"),
+        tex: tex,
+        mat: mat,
+        width: midSize,
+        height: midSize,
+        cols: 4,
+        rows: 4,
+        cellW: midSize / 4,
+        cellH: midSize / 4,
+        builder: createMergedGeomBuilder(),
+        mesh: null,
+        posAttr: null,
+        dirty: false
+      });
+    }
+
+    // 3. 1 张 1024x1024 hvxFace 纹理图集 (4x8 = 32 格 x 256x128) + 1 个 112 顶点合批动态缓冲网格
+    const hvxCanvas = makeCanvas(1024, 1024);
+    const hvxTex = createCanvasTexture(hvxCanvas);
+    const hvxMat = new THREE.MeshLambertMaterial({ map: hvxTex, vertexColors: true });
+    const hvxAtlas = {
+      canvas: hvxCanvas,
+      ctx: hvxCanvas.getContext("2d"),
+      tex: hvxTex,
+      mat: hvxMat,
+      width: 1024,
+      height: 1024,
+      cols: 4,
+      rows: 8,
+      cellW: 256,
+      cellH: 128,
+      pos: [],
+      norm: [],
+      uv: [],
+      col: [],
+      indices: [],
+      mesh: null,
+      posAttr: null,
+      colAttr: null,
+      dirty: false
+    };
+
+    // 4. 全站 84 只信号灯箱合批动态 UV 缓冲 (1 DC + 1 Texture)
+    const semBatch = {
+      mat: assets.semAtlasMat,
+      slotUvs: assets.semSlotUvs,
+      pos: [],
+      norm: [],
+      uv: [],
+      indices: [],
+      mesh: null,
+      uvAttr: null
+    };
+
+    sceneApp.frontAtlases = frontAtlases;
+    sceneApp.midDoorAtlases = midDoorAtlases;
+    sceneApp.hvxAtlas = hvxAtlas;
+    sceneApp.semBatch = semBatch;
+    // 4 cabFront + 2 midDoor + 1 hvx + 1 sem + 1 propAtlas = 9 组图集
+    sceneApp.atlasCount += 8;
+  }
+
+  function finalizeCabinetAtlases(scene) {
+    // 1. 提交 4 个 cabFront 合批网格 (4 DC)
+    for (let i = 0; i < sceneApp.frontAtlases.length; i++) {
+      const fa = sceneApp.frontAtlases[i];
+      if (fa.builder.pos.length === 0) continue;
+      fa.mesh = new THREE.Mesh(finalizeMergedGeometry(fa.builder), fa.mat);
+      scene.add(fa.mesh);
+      fa.builder = null;
+    }
+
+    // 2. 提交 2 个 midDoor 闭门合批网格 (2 DC，开/关门原地折叠或还原 16 顶点)
+    for (let i = 0; i < sceneApp.midDoorAtlases.length; i++) {
+      const ma = sceneApp.midDoorAtlases[i];
+      if (ma.builder.pos.length === 0) continue;
+      const geom = finalizeMergedGeometry(ma.builder);
+      ma.posAttr = geom.getAttribute("position");
+      ma.posAttr.setUsage(THREE.DynamicDrawUsage);
+      ma.mesh = new THREE.Mesh(geom, ma.mat);
+      ma.mesh.frustumCulled = false;
+      scene.add(ma.mesh);
+      ma.builder = null;
+    }
+
+    // 3. 提交 1 个 hvxFace 112 顶点合批动态网格 (1 DC，支持手车移动、9.5m 裁剪与 mvLight 顶点提亮)
+    const ha = sceneApp.hvxAtlas;
+    if (ha && ha.pos.length > 0) {
+      const geom = new THREE.BufferGeometry();
+      ha.posAttr = new THREE.Float32BufferAttribute(ha.pos, 3);
+      ha.posAttr.setUsage(THREE.DynamicDrawUsage);
+      ha.colAttr = new THREE.Float32BufferAttribute(ha.col, 3);
+      ha.colAttr.setUsage(THREE.DynamicDrawUsage);
+      geom.setAttribute("position", ha.posAttr);
+      geom.setAttribute("normal", new THREE.Float32BufferAttribute(ha.norm, 3));
+      geom.setAttribute("uv", new THREE.Float32BufferAttribute(ha.uv, 2));
+      geom.setAttribute("color", ha.colAttr);
+      geom.setIndex(ha.indices);
+      ha.mesh = new THREE.Mesh(geom, ha.mat);
+      ha.mesh.frustumCulled = false;
+      scene.add(ha.mesh);
+      ha.pos = null;
+      ha.norm = null;
+      ha.uv = null;
+      ha.col = null;
+      ha.indices = null;
+    }
+
+    // 4. 提交 1 个全站信号灯箱动态 UV 网格 (1 DC)
+    const sb = sceneApp.semBatch;
+    if (sb && sb.pos.length > 0) {
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", new THREE.Float32BufferAttribute(sb.pos, 3));
+      geom.setAttribute("normal", new THREE.Float32BufferAttribute(sb.norm, 3));
+      sb.uvAttr = new THREE.Float32BufferAttribute(sb.uv, 2);
+      sb.uvAttr.setUsage(THREE.DynamicDrawUsage);
+      geom.setAttribute("uv", sb.uvAttr);
+      geom.setIndex(sb.indices);
+      sb.mesh = new THREE.Mesh(geom, sb.mat);
+      scene.add(sb.mesh);
+      sb.pos = null;
+      sb.norm = null;
+      sb.uv = null;
+      sb.indices = null;
+    }
+  }
+
+  function flushDirtyAtlases() {
+    for (let i = 0; i < sceneApp.frontAtlases.length; i++) {
+      const fa = sceneApp.frontAtlases[i];
+      if (fa && fa.dirty) {
+        fa.tex.needsUpdate = true;
+        fa.dirty = false;
+      }
+    }
+    for (let i = 0; i < sceneApp.midDoorAtlases.length; i++) {
+      const ma = sceneApp.midDoorAtlases[i];
+      if (ma && ma.dirty) {
+        ma.tex.needsUpdate = true;
+        ma.dirty = false;
+      }
+    }
+    const ha = sceneApp.hvxAtlas;
+    if (ha && ha.dirty) {
+      ha.tex.needsUpdate = true;
+      ha.dirty = false;
+    }
+  }
+
+  function setCabinetMidDoorDynamicMode(rec, isDynamic) {
+    const want = Boolean(isDynamic);
+    if (rec.midDoorDynamicActive === want) return;
+    rec.midDoorDynamicActive = want;
+    if (rec.dynMidDoorMesh) {
+      rec.dynMidDoorMesh.visible = want;
+    }
+    const ma = rec.midDoorAtlas;
+    if (ma && ma.posAttr && rec.midDoorClosedPos) {
+      const arr = ma.posAttr.array;
+      const base = rec.midDoorVertOffset * 3;
+      if (want) {
+        arr.fill(0, base, base + rec.midDoorClosedPos.length);
+      } else {
+        arr.set(rec.midDoorClosedPos, base);
+      }
+      ma.posAttr.needsUpdate = true;
+    }
+  }
+
+  function updateCabinetHvxQuad(rec) {
+    const ha = sceneApp.hvxAtlas;
+    if (!ha || !ha.posAttr || !ha.colAttr || rec.hvxVertOffset === undefined) return;
+    const pArr = ha.posAttr.array;
+    const cArr = ha.colAttr.array;
+    const base = rec.hvxVertOffset * 3;
+
+    if (!rec.hvxVisible) {
+      pArr.fill(0, base, base + 12);
+      ha.posAttr.needsUpdate = true;
+      return;
+    }
+
+    const sc = getScratch();
+    const tz = rec.truckTestZ + (rec.truckWorkZ - rec.truckTestZ) * rec.currentTruckRatio;
+    const hw = rec.hvxHalfW;
+    const hh = 0.14;
+    const cy = rec.hvxCenterY;
+    const cz = tz + 0.2705;
+
+    sc.v3.set(-hw, cy - hh, cz).applyMatrix4(rec.rootWorldM4);
+    pArr[base] = sc.v3.x;
+    pArr[base + 1] = sc.v3.y;
+    pArr[base + 2] = sc.v3.z;
+
+    sc.v3.set(hw, cy - hh, cz).applyMatrix4(rec.rootWorldM4);
+    pArr[base + 3] = sc.v3.x;
+    pArr[base + 4] = sc.v3.y;
+    pArr[base + 5] = sc.v3.z;
+
+    sc.v3.set(hw, cy + hh, cz).applyMatrix4(rec.rootWorldM4);
+    pArr[base + 6] = sc.v3.x;
+    pArr[base + 7] = sc.v3.y;
+    pArr[base + 8] = sc.v3.z;
+
+    sc.v3.set(-hw, cy + hh, cz).applyMatrix4(rec.rootWorldM4);
+    pArr[base + 9] = sc.v3.x;
+    pArr[base + 10] = sc.v3.y;
+    pArr[base + 11] = sc.v3.z;
+    ha.posAttr.needsUpdate = true;
+
+    // 柜内照明开启时原地提亮该柜 4 个顶点暖白色 (免 emissiveMap 二次采样!)
+    const cr = rec.mvLightOn ? 1.32 : 1.0;
+    const cg = rec.mvLightOn ? 1.28 : 1.0;
+    const cb = rec.mvLightOn ? 1.18 : 1.0;
+    if (cArr[base] !== cr || cArr[base + 1] !== cg || cArr[base + 2] !== cb) {
+      for (let v = 0; v < 4; v++) {
+        cArr[base + v * 3] = cr;
+        cArr[base + v * 3 + 1] = cg;
+        cArr[base + v * 3 + 2] = cb;
+      }
+      ha.colAttr.needsUpdate = true;
+    }
+  }
+
+  function setSemaphoreSlotUv(sRec, slotKey) {
+    const sb = sceneApp.semBatch;
+    if (!sRec || !sb) return;
+    const uvs = sb.slotUvs[slotKey];
+    if (!uvs) return;
+    const arr = sb.uvAttr ? sb.uvAttr.array : sb.uv;
+    if (!arr) return;
+    const b = sRec.vertOffset * 2;
+    arr[b] = uvs.u0;
+    arr[b + 1] = uvs.v0;
+    arr[b + 2] = uvs.u1;
+    arr[b + 3] = uvs.v0;
+    arr[b + 4] = uvs.u1;
+    arr[b + 5] = uvs.v1;
+    arr[b + 6] = uvs.u0;
+    arr[b + 7] = uvs.v1;
+    if (sb.uvAttr) {
+      sb.uvAttr.needsUpdate = true;
+    }
+  }
 
   function updateRotaryKnobInstance(rec, k, angleRad) {
     if (!k || !sceneApp.dynInst) return;
@@ -3247,7 +3822,7 @@
 
     composeBoxMatrix(sc.m4b, k.x, k.y, k.baseZ + k.gripZ, k.gripW, k.gripH, k.gripD, 0, 0, angleRad);
     sc.m4.multiplyMatrices(rec.rootWorldM4, sc.m4b);
-    sceneApp.dynInst.setMatrix("dyn_knob_black", k.gripIdx, sc.m4);
+    sceneApp.dynInst.setMatrix("dyn_box_matte", k.gripIdx, sc.m4);
 
     composeBoxMatrix(
       sc.m4b,
@@ -3262,7 +3837,7 @@
       angleRad
     );
     sc.m4.multiplyMatrices(rec.rootWorldM4, sc.m4b);
-    sceneApp.dynInst.setMatrix("dyn_knob_white", k.ptrIdx, sc.m4);
+    sceneApp.dynInst.setMatrix("dyn_box_basic", k.ptrIdx, sc.m4);
   }
 
   function updateBrassBladeInstance(rec, lk, angleRad) {
@@ -3272,7 +3847,7 @@
     const by = lk.y - 0.016 + Math.cos(angleRad) * 0.016;
     composeBoxMatrix(sc.m4b, bx, by, lk.z, 0.01, 0.038, 0.004, 0, 0, angleRad);
     sc.m4.multiplyMatrices(rec.rootWorldM4, sc.m4b);
-    sceneApp.dynInst.setMatrix("dyn_brass_blade", lk.bladeIdx, sc.m4);
+    sceneApp.dynInst.setMatrix("dyn_box_metal", lk.bladeIdx, sc.m4);
   }
 
   function updateEarthLeverInstance(rec, angleRad) {
@@ -3281,7 +3856,7 @@
     const sc = getScratch();
     composeBoxMatrix(sc.m4b, el.x, el.y, el.z, 0.024, 0.13, 0.02, 0, 0, angleRad);
     sc.m4.multiplyMatrices(rec.rootWorldM4, sc.m4b);
-    sceneApp.dynInst.setMatrix("dyn_earth_lever", el.idx, sc.m4);
+    sceneApp.dynInst.setMatrix("dyn_box_metal", el.idx, sc.m4);
   }
 
   function updateDoorInstances(rec) {
@@ -3311,56 +3886,58 @@
       dyn.setMatrix(poolKey, idx, sc.m4);
     }
 
-    // 1. 4 块门体钢背板 (开门时呈现完整实心门厚与背板)
+    // 1. 4 条凸起 EPDM 黑色橡胶观察窗压条 + 半透明防爆玻璃窗 (门体钢背板已挂在开门态 dynMidDoorMesh，闭门零开销!)
     const doorW = dp.doorW;
     const winY = dp.winY;
     const winH = dp.winH;
-    const topDoorH = dp.topDoorH;
-    const botDoorH = dp.botDoorH;
     const sideStileW = dp.sideStileW;
     const winW = dp.winW;
 
-    setDoorPart("dyn_door_dark", dp.backIdx[0], doorW / 2, winY + winH + topDoorH / 2, 0.012, doorW, topDoorH, 0.0235);
-    setDoorPart("dyn_door_dark", dp.backIdx[1], doorW / 2, botDoorH / 2, 0.012, doorW, botDoorH, 0.0235);
-    setDoorPart("dyn_door_dark", dp.backIdx[2], sideStileW / 2, winY + winH / 2, 0.012, sideStileW, winH, 0.0235);
-    setDoorPart("dyn_door_dark", dp.backIdx[3], doorW - sideStileW / 2, winY + winH / 2, 0.012, sideStileW, winH, 0.0235);
-
-    // 2. 4 条凸起 EPDM 黑色橡胶观察窗压条 + 半透明防爆玻璃窗
     const gt = 0.02;
     const gd = 0.014;
-    setDoorPart("dyn_door_rubber", dp.gasketIdx[0], doorW / 2, winY + winH + gt / 2 - 0.004, 0.024, winW + gt * 2, gt, gd);
-    setDoorPart("dyn_door_rubber", dp.gasketIdx[1], doorW / 2, winY - gt / 2 + 0.004, 0.024, winW + gt * 2, gt, gd);
-    setDoorPart("dyn_door_rubber", dp.gasketIdx[2], sideStileW - gt / 2 + 0.004, winY + winH / 2, 0.024, gt, winH, gd);
-    setDoorPart("dyn_door_rubber", dp.gasketIdx[3], doorW - sideStileW + gt / 2 - 0.004, winY + winH / 2, 0.024, gt, winH, gd);
+    setDoorPart("dyn_box_matte", dp.gasketIdx[0], doorW / 2, winY + winH + gt / 2 - 0.004, 0.024, winW + gt * 2, gt, gd);
+    setDoorPart("dyn_box_matte", dp.gasketIdx[1], doorW / 2, winY - gt / 2 + 0.004, 0.024, winW + gt * 2, gt, gd);
+    setDoorPart("dyn_box_matte", dp.gasketIdx[2], sideStileW - gt / 2 + 0.004, winY + winH / 2, 0.024, gt, winH, gd);
+    setDoorPart("dyn_box_matte", dp.gasketIdx[3], doorW - sideStileW + gt / 2 - 0.004, winY + winH / 2, 0.024, gt, winH, gd);
     setDoorPart("dyn_door_glass", dp.glassIdx, doorW / 2, winY + winH / 2, 0.018, winW, winH, 1);
 
-    // 3. 机械应急分闸柱塞 (含按下回弹行程)
+    // 3. 机械应急分闸柱塞 (合并至 dyn_cyl_z)
     if (dp.plungerCollarIdx !== null) {
       const press = rec.mechTripTimer > 0 ? Math.sin((rec.mechTripTimer / 0.28) * Math.PI) : 0;
-      setDoorPart("dyn_door_cyl_chrome", dp.plungerCollarIdx, 0.665, 0.555, 0.026, 0.016, 0.016, 0.012);
-      setDoorPart("dyn_door_cyl_chrome", dp.plungerBtnIdx, 0.665, 0.555, 0.036 - press * 0.008, 0.0115, 0.0115, 0.016);
+      setDoorPart("dyn_cyl_z", dp.plungerCollarIdx, 0.665, 0.555, 0.026, 0.016, 0.016, 0.012);
+      setDoorPart("dyn_cyl_z", dp.plungerBtnIdx, 0.665, 0.555, 0.036 - press * 0.008, 0.0115, 0.0115, 0.016);
     }
 
-    // 4. 底部摇孔镀铬衬套 + 黑孔 + 铰链活门片 (随摇进自动摆开) + 右下双 M6 六角螺柱 + 右缘镀铬门锁
+    // 4. 底部摇孔镀铬衬套 + 黑孔 + 铰链活门片 + 右下双 M6 螺柱 + 右缘镀铬门锁 + LOTO 挂锁
     const cx = dp.crankDoorX;
-    setDoorPart("dyn_door_cyl_chrome", dp.crankSocketIdx, cx, 0.12, 0.025, 0.022, 0.022, 0.008);
-    setDoorPart("dyn_door_cyl_black", dp.crankHoleIdx, cx, 0.12, 0.027, 0.014, 0.014, 0.01);
+    setDoorPart("dyn_cyl_z", dp.crankSocketIdx, cx, 0.12, 0.025, 0.022, 0.022, 0.008);
+    setDoorPart("dyn_cyl_z", dp.crankHoleIdx, cx, 0.12, 0.027, 0.014, 0.014, 0.01);
 
     const shAng = rec.currentShutterAngle || 0;
     const cosS = Math.cos(shAng);
     const sinS = Math.sin(shAng);
     const shOx = cx - 0.028;
     const shOy = 0.12;
-    setDoorPart("dyn_door_box_black", dp.shutterFlapIdx, shOx + 0.028 * cosS, shOy + 0.028 * sinS, 0.033, 0.058, 0.048, 0.008, shAng);
-    setDoorPart("dyn_door_box_black", dp.shutterTabIdx, shOx + 0.048 * cosS + 0.012 * sinS, shOy + 0.048 * sinS - 0.012 * cosS, 0.039, 0.016, 0.014, 0.014, shAng);
+    setDoorPart("dyn_box_matte", dp.shutterFlapIdx, shOx + 0.028 * cosS, shOy + 0.028 * sinS, 0.033, 0.058, 0.048, 0.008, shAng);
+    setDoorPart("dyn_box_matte", dp.shutterTabIdx, shOx + 0.048 * cosS + 0.012 * sinS, shOy + 0.048 * sinS - 0.012 * cosS, 0.039, 0.016, 0.014, 0.014, shAng);
 
-    setDoorPart("dyn_door_cyl_chrome", dp.studIdx[0], doorW - 0.092, 0.082, 0.028, 0.006, 0.006, 0.012);
-    setDoorPart("dyn_door_cyl_chrome", dp.studIdx[1], doorW - 0.092, 0.115, 0.028, 0.006, 0.006, 0.012);
-    setDoorPart("dyn_door_cyl_chrome", dp.camLockIdx, 0.826, 0.42, 0.026, 0.0145, 0.0145, 0.01);
-    setDoorPart("dyn_door_box_black", dp.camSlotIdx, 0.826, 0.42, 0.032, 0.005, 0.018, 0.004);
+    setDoorPart("dyn_cyl_z", dp.studIdx[0], doorW - 0.092, 0.082, 0.028, 0.006, 0.006, 0.012);
+    setDoorPart("dyn_cyl_z", dp.studIdx[1], doorW - 0.092, 0.115, 0.028, 0.006, 0.006, 0.012);
+    setDoorPart("dyn_cyl_z", dp.camLockIdx, 0.826, 0.42, 0.026, 0.0145, 0.0145, 0.01);
+    setDoorPart("dyn_box_matte", dp.camSlotIdx, 0.826, 0.42, 0.032, 0.005, 0.018, 0.004);
 
     if (dp.brassLockIdx !== null) {
-      setDoorPart("dyn_door_cyl_brass", dp.brassLockIdx, 0.656, 0.13, 0.03, 0.02, 0.02, 0.026);
+      setDoorPart("dyn_cyl_z", dp.brassLockIdx, 0.656, 0.13, 0.03, 0.02, 0.02, 0.026);
+    }
+
+    if (dp.lotoRedIdx !== null && dp.lotoBlueIdx !== null) {
+      if (rec.lotoPadlocked) {
+        setDoorPart("dyn_box_matte", dp.lotoRedIdx, cx + 0.02, 0.12, 0.044, 0.052, 0.07, 0.028);
+        setDoorPart("dyn_box_matte", dp.lotoBlueIdx, 0.826, 0.355, 0.042, 0.044, 0.062, 0.026);
+      } else {
+        dyn.setMatrix("dyn_box_matte", dp.lotoRedIdx, sc.zeroM4);
+        dyn.setMatrix("dyn_box_matte", dp.lotoBlueIdx, sc.zeroM4);
+      }
     }
   }
 
@@ -3374,20 +3951,22 @@
     composeBoxMatrix(sc.m4b, 0, tp.baseY, tz, 1, 1, 1);
     sc.m4c.multiplyMatrices(rec.rootWorldM4, sc.m4b);
 
-    // 手车底盘 + 机构深钢背箱 + 三相极柱
+    // 手车底盘 + 机构深钢背箱 (合并至 dyn_box_metal) + 三相极柱
     composeBoxMatrix(sc.m4b, 0, 0.05, 0, tp.chassisW, 0.1, 0.56);
     sc.m4.multiplyMatrices(sc.m4c, sc.m4b);
-    dyn.setMatrix("dyn_truck_chassis", tp.chassisIdx, sc.m4);
+    dyn.setMatrix("dyn_box_metal", tp.chassisIdx, sc.m4);
 
     composeBoxMatrix(sc.m4b, 0, 0.232, 0.24, tp.mechW, 0.28, 0.06);
     sc.m4.multiplyMatrices(sc.m4c, sc.m4b);
-    dyn.setMatrix("dyn_truck_dark", tp.mechBackIdx, sc.m4);
+    dyn.setMatrix("dyn_box_metal", tp.mechBackIdx, sc.m4);
 
     for (let p = -1; p <= 1; p++) {
       composeBoxMatrix(sc.m4b, p * 0.2, 0.34, -0.06, 1, 1, 1);
       sc.m4.multiplyMatrices(sc.m4c, sc.m4b);
       dyn.setMatrix("dyn_truck_poles", tp.poleIdx[p + 1], sc.m4);
     }
+
+    updateCabinetHvxQuad(rec);
   }
 
   function updatePooledMvPointLight() {
@@ -3419,7 +3998,7 @@
     }
   }
 
-  function createInteractiveCabinet(placement, initialVis, batcher, dynInst) {
+  function createInteractiveCabinet(placement, initialVis, batcher, dynInst, cabIndex) {
     const assets = getSharedCabinetAssets();
     const sc = getScratch();
     const layout = getCabinetFrontLayout(initialVis);
@@ -3446,6 +4025,18 @@
       0
     );
 
+    function allocDynBox(poolKey, mat, hex) {
+      const idx = dynInst.alloc(poolKey, assets.unitBoxGeom, mat, true);
+      if (hex !== undefined) dynInst.setColorHex(poolKey, idx, hex);
+      return idx;
+    }
+
+    function allocDynCylZ(hex) {
+      const idx = dynInst.alloc("dyn_cyl_z", assets.unitCylZGeom, assets.dynCylZMat, true);
+      if (hex !== undefined) dynInst.setColorHex("dyn_cyl_z", idx, hex);
+      return idx;
+    }
+
     function addCabStatic(bucket, geom, mat, lx, ly, lz, sx, sy, sz, colorHex, rx, ry, rz) {
       composeBoxMatrix(sc.m4b, lx, ly, lz, sx, sy, sz, rx || 0, ry || 0, rz || 0);
       sc.m4.multiplyMatrices(rootWorldM4, sc.m4b);
@@ -3470,46 +4061,59 @@
       addCabStatic("static_cyl_y", assets.unitCylYGeom, assets.instMetalStdMat, -seamW / 2 + 0.004, hy, d / 2 + 0.008, 0.008, 0.072, 0.008, 0xc8cdd2);
     });
 
-    // 腔内顶部暖白照明灯条 + 后部母线带电条 (合批至 dyn_bar 动态实例池)
-    const mvLampBarIdx = dynInst.alloc("dyn_bar", assets.unitBoxGeom, assets.barInstMat, true);
+    // 腔内顶部暖白照明灯条 + 后部母线带电条 (合并至 dyn_box_basic)
+    const mvLampBarIdx = allocDynBox("dyn_box_basic", assets.dynBoxBasicMat, 0x333c48);
     composeBoxMatrix(sc.m4b, 0, lowH + midH - 0.03, 0.22, seamW - 0.22, 0.025, 0.06);
     sc.m4.multiplyMatrices(rootWorldM4, sc.m4b);
-    dynInst.setMatrix("dyn_bar", mvLampBarIdx, sc.m4);
+    dynInst.setMatrix("dyn_box_basic", mvLampBarIdx, sc.m4);
 
-    const busGlowBarIdx = dynInst.alloc("dyn_bar", assets.unitBoxGeom, assets.barInstMat, true);
+    const busGlowBarIdx = allocDynBox("dyn_box_basic", assets.dynBoxBasicMat, 0x334155);
     composeBoxMatrix(sc.m4b, 0, lowH + midH - 0.07, -d / 2 + 0.25, seamW - 0.18, 0.045, 0.04);
     sc.m4.multiplyMatrices(rootWorldM4, sc.m4b);
-    dynInst.setMatrix("dyn_bar", busGlowBarIdx, sc.m4);
+    dynInst.setMatrix("dyn_box_basic", busGlowBarIdx, sc.m4);
 
-    // 2. 内部 EvoPact HVX 手车 (仅 1 个 hvxFace PlaneGeometry，底盘/背箱/三相极柱合批入 dynInst!)
+    // 2. 内部 EvoPact HVX 手车 (28 柜合并为 1 个 112 顶点动态缓冲网格 + 1 张 1024x1024 图集!)
     const truckGroup = new THREE.Group();
     const truckWorkZ = 0.24;
     const truckTestZ = 0.44;
     const initRatio = initialVis.truckOffsetRatio || 0;
     const initTruckZ = truckTestZ + (truckWorkZ - truckTestZ) * initRatio;
     truckGroup.position.set(0, lowH + 0.04, initTruckZ);
-
-    const hvxCanvas = makeCanvas(256, 128);
-    const hvxTex = createCanvasTexture(hvxCanvas);
-    const hvxFaceMat = new THREE.MeshLambertMaterial({
-      map: hvxTex,
-      emissive: new THREE.Color(0x000000),
-      emissiveIntensity: 0
-    });
-    const hvxFace = new THREE.Mesh(
-      new THREE.PlaneGeometry(seamW - 0.24, 0.28),
-      hvxFaceMat
-    );
-    hvxFace.position.set(0, 0.232, 0.2705);
-    truckGroup.add(hvxFace);
     root.add(truckGroup);
+
+    const hvxAtlas = sceneApp.hvxAtlas;
+    const hvxCol = cabIndex % hvxAtlas.cols;
+    const hvxRow = Math.floor(cabIndex / hvxAtlas.cols);
+    const hvxSlotX = hvxCol * hvxAtlas.cellW;
+    const hvxSlotY = hvxRow * hvxAtlas.cellH;
+    const hvxPadU = 1.5 / hvxAtlas.width;
+    const hvxPadV = 1.5 / hvxAtlas.height;
+    const hvxU0 = hvxCol / hvxAtlas.cols + hvxPadU;
+    const hvxU1 = (hvxCol + 1) / hvxAtlas.cols - hvxPadU;
+    const hvxV0 = 1 - (hvxRow + 1) / hvxAtlas.rows + hvxPadV;
+    const hvxV1 = 1 - hvxRow / hvxAtlas.rows - hvxPadV;
+
+    const hvxVertOffset = hvxAtlas.pos.length / 3;
+    const hvxHalfW = (seamW - 0.24) / 2;
+    const hvxCenterY = lowH + 0.04 + 0.232;
+    const hvxNormal = new THREE.Vector3(0, 0, 1).transformDirection(rootWorldM4).normalize();
+    for (let vi = 0; vi < 4; vi++) {
+      hvxAtlas.pos.push(0, 0, 0);
+      hvxAtlas.norm.push(hvxNormal.x, hvxNormal.y, hvxNormal.z);
+      hvxAtlas.col.push(1, 1, 1);
+    }
+    hvxAtlas.uv.push(hvxU0, hvxV0, hvxU1, hvxV0, hvxU1, hvxV1, hvxU0, hvxV1);
+    hvxAtlas.indices.push(
+      hvxVertOffset, hvxVertOffset + 1, hvxVertOffset + 2,
+      hvxVertOffset, hvxVertOffset + 2, hvxVertOffset + 3
+    );
 
     const dynTruck = {
       baseY: lowH + 0.04,
       chassisW: seamW - 0.18,
       mechW: seamW - 0.24,
-      chassisIdx: dynInst.alloc("dyn_truck_chassis", assets.unitBoxGeom, assets.chassisMat, false),
-      mechBackIdx: dynInst.alloc("dyn_truck_dark", assets.unitBoxGeom, assets.darkSteelMat, false),
+      chassisIdx: allocDynBox("dyn_box_metal", assets.dynBoxMetalMat, 0x64748b),
+      mechBackIdx: allocDynBox("dyn_box_metal", assets.dynBoxMetalMat, 0x4b5563),
       poleIdx: [
         dynInst.alloc("dyn_truck_poles", assets.poleGeom, assets.poleMat, false),
         dynInst.alloc("dyn_truck_poles", assets.poleGeom, assets.poleMat, false),
@@ -3517,17 +4121,28 @@
       ]
     };
 
-    // 3. 合并前门 3D UV 浮雕网格 (桌面 768x900 锐利贴图，移动端 512x512 降带宽)
-    const compactFrontTex = isTouchOnlyMobileDevice() || window.innerWidth <= 900;
-    const frontCanvas = compactFrontTex ? makeCanvas(512, 512) : makeCanvas(768, 900);
-    const frontTex = createCanvasTexture(frontCanvas);
+    // 3. 前门 3D UV 浮雕几何体直接合批写入所属 2048x2048 图集 (28 DC / 28 Tex -> 4 DC / 4 Tex!)
+    const frontAtlasIdx = Math.floor(cabIndex / 8);
+    const frontSlotIdx = cabIndex % 8;
+    const frontAtlas = sceneApp.frontAtlases[frontAtlasIdx];
+    const frontCol = frontSlotIdx % frontAtlas.cols;
+    const frontRow = Math.floor(frontSlotIdx / frontAtlas.cols);
+    const frontSlotX = frontCol * frontAtlas.cellW;
+    const frontSlotY = frontRow * frontAtlas.cellH;
+    const frontPadU = 1.5 / frontAtlas.width;
+    const frontPadV = 1.5 / frontAtlas.height;
+    const frontU0 = frontCol / frontAtlas.cols + frontPadU;
+    const frontU1 = (frontCol + 1) / frontAtlas.cols - frontPadU;
+    const frontV0 = 1 - (frontRow + 1) / frontAtlas.rows + frontPadV;
+    const frontV1 = 1 - frontRow / frontAtlas.rows - frontPadV;
+
     const cabFrontGeom = buildCabinetFrontReliefGeometry(seamW - 0.01, topH, lowH, midH, layout);
-    const cabFront = new THREE.Mesh(
-      cabFrontGeom,
-      new THREE.MeshLambertMaterial({ map: frontTex })
-    );
-    cabFront.position.set(0, 0, frontFaceZ);
-    root.add(cabFront);
+    const frontLocalM4 = composeBoxMatrix(new THREE.Matrix4(), 0, 0, frontFaceZ, 1, 1, 1);
+    const frontWorldM4 = new THREE.Matrix4().multiplyMatrices(rootWorldM4, frontLocalM4);
+    appendGeometryTransformed(frontAtlas.builder, cabFrontGeom, frontWorldM4, function (u, v) {
+      return [frontU0 + u * (frontU1 - frontU0), frontV0 + v * (frontV1 - frontV0)];
+    });
+    cabFrontGeom.dispose();
 
     // LV 右上黑色 T 型翼片门锁把手 (+36mm 凸起，合批)
     const hp = layout.handlePos;
@@ -3595,8 +4210,8 @@
         ptrW: 0.005,
         ptrH: 0.018,
         ptrD: 0.004,
-        gripIdx: dynInst.alloc("dyn_knob_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
-        ptrIdx: dynInst.alloc("dyn_knob_white", assets.unitBoxGeom, assets.whiteBarMat, false)
+        gripIdx: allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1e2227),
+        ptrIdx: allocDynBox("dyn_box_basic", assets.dynBoxBasicMat, 0xf8fafc)
       };
     }
 
@@ -3623,8 +4238,8 @@
         ptrW: 0.004,
         ptrH: 0.016,
         ptrD: 0.003,
-        gripIdx: dynInst.alloc("dyn_knob_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
-        ptrIdx: dynInst.alloc("dyn_knob_white", assets.unitBoxGeom, assets.whiteBarMat, false)
+        gripIdx: allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1e2227),
+        ptrIdx: allocDynBox("dyn_box_basic", assets.dynBoxBasicMat, 0xf8fafc)
       };
     }
 
@@ -3638,7 +4253,7 @@
       addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMatteStdMat, layout.cbCloseBtn.x, layout.cbCloseBtn.y, frontFaceZ + 0.014, 0.0115, 0.0115, 0.016, 0xdc2626);
     }
 
-    // 3G. 凸起黄铜铰链试验连接片压板 (底座与铜柱合批，活动铜片入 dyn_brass_blade)
+    // 3G. 凸起黄铜铰链试验连接片压板 (底座与铜柱合批，活动铜片入 dyn_box_metal)
     const testLinkEntries = {};
     layout.testLinks.forEach(function (lk) {
       addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, lk.x, lk.y, frontFaceZ + 0.0045, 0.032, 0.056, 0.009, 0x9e9a7a);
@@ -3650,68 +4265,57 @@
         x: lk.x,
         y: lk.y,
         z: frontFaceZ + 0.017,
-        bladeIdx: dynInst.alloc("dyn_brass_blade", assets.unitBoxGeom, assets.brassMat, false),
+        bladeIdx: allocDynBox("dyn_box_metal", assets.dynBoxMetalMat, 0xd4b66a),
         currentAngle: initAng,
         targetAngle: initAng
       };
     });
 
-    // 3H. 凸起发光模拟信号灯箱 (黑外壳静态合批，发光面入 6 个共享动态池 = 6 Draw Calls 覆盖全站!)
-    function allocSemaphore(x, y, isRound, poolRed, poolGreen, matRed, matGreen) {
+    // 3H. 凸起发光模拟信号灯箱 (黑外壳静态合批，发光面合批至全站唯一 semBatch 动态 UV 网格 = 1 DC / 1 Tex!)
+    function allocSemaphore(x, y, isRound, redKey, greenKey) {
       if (isRound) {
         addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMatteStdMat, x, y, frontFaceZ + 0.006, 0.0195, 0.0195, 0.012, 0x1e2227);
       } else {
         addCabStatic("static_matte_box", assets.unitBoxGeom, assets.instMatteStdMat, x, y, frontFaceZ + 0.0065, 0.044, 0.044, 0.013, 0x1e2227);
       }
-      const geom = isRound ? assets.semCircleGeom : assets.semSquareGeom;
-      const worldM4 = new THREE.Matrix4();
-      composeBoxMatrix(sc.m4b, x, y, frontFaceZ + 0.0136, 1, 1, 1);
-      worldM4.multiplyMatrices(rootWorldM4, sc.m4b);
+      const sb = sceneApp.semBatch;
+      const half = isRound ? 0.017 : 0.02;
+      const z = frontFaceZ + 0.0136;
+      const vertOffset = sb.pos.length / 3;
+      const semN = new THREE.Vector3(0, 0, 1).transformDirection(rootWorldM4).normalize();
+      const corners = [
+        [x - half, y - half, z],
+        [x + half, y - half, z],
+        [x + half, y + half, z],
+        [x - half, y + half, z]
+      ];
+      for (let ci = 0; ci < 4; ci++) {
+        sc.v3.set(corners[ci][0], corners[ci][1], corners[ci][2]).applyMatrix4(rootWorldM4);
+        sb.pos.push(sc.v3.x, sc.v3.y, sc.v3.z);
+        sb.norm.push(semN.x, semN.y, semN.z);
+      }
+      const initUv = sb.slotUvs[greenKey];
+      sb.uv.push(initUv.u0, initUv.v0, initUv.u1, initUv.v0, initUv.u1, initUv.v1, initUv.u0, initUv.v1);
+      sb.indices.push(vertOffset, vertOffset + 1, vertOffset + 2, vertOffset, vertOffset + 2, vertOffset + 3);
       return {
-        poolRed: poolRed,
-        poolGreen: poolGreen,
-        redIdx: dynInst.alloc(poolRed, geom, matRed, false),
-        greenIdx: dynInst.alloc(poolGreen, geom, matGreen, false),
-        worldM4: worldM4,
+        vertOffset: vertOffset,
+        redKey: redKey,
+        greenKey: greenKey,
         lastState: ""
       };
     }
 
     const dynSem = {
-      truck: allocSemaphore(
-        layout.semaphores.x,
-        layout.semaphores.truckY,
-        false,
-        "dyn_sem_truck_red",
-        "dyn_sem_truck_green",
-        assets.semInstMats.truck_red,
-        assets.semInstMats.truck_green
-      ),
+      truck: allocSemaphore(layout.semaphores.x, layout.semaphores.truckY, false, "truck_red", "truck_green"),
       breaker: layout.semaphores.breakerY
-        ? allocSemaphore(
-            layout.semaphores.x,
-            layout.semaphores.breakerY,
-            false,
-            "dyn_sem_brk_red",
-            "dyn_sem_brk_green",
-            assets.semInstMats.breaker_red_vertical,
-            assets.semInstMats.breaker_green_horizontal
-          )
+        ? allocSemaphore(layout.semaphores.x, layout.semaphores.breakerY, false, "breaker_red_vertical", "breaker_green_horizontal")
         : null,
       earth: layout.semaphores.earthY
-        ? allocSemaphore(
-            layout.semaphores.x,
-            layout.semaphores.earthY,
-            true,
-            "dyn_sem_earth_red",
-            "dyn_sem_earth_green",
-            assets.semInstMats.earth_red_vertical,
-            assets.semInstMats.earth_green_horizontal
-          )
+        ? allocSemaphore(layout.semaphores.x, layout.semaphores.earthY, true, "earth_red_vertical", "earth_green_horizontal")
         : null
     };
 
-    // 4. 中部可旋转开启 PIX 高压室前柜门 (仅 1 个 midDoorFace 镂空网格，门背/压条/玻璃/柱塞/摇孔/活门/螺柱/锁芯全入 dynInst!)
+    // 4. 中部 PIX 高压室前柜门 (常态 28 门合批在 2 个闭门图集网格中 = 2 DC；开门/动画期间切换至 doorPivot 动态门!)
     const doorPivot = new THREE.Group();
     doorPivot.position.set(-seamW / 2, lowH, d / 2 + 0.004);
 
@@ -3724,17 +4328,53 @@
     const winW = doorW - sideStileW * 2;
     const crankDoorX = initialVis.hasTwoOfOneLock ? 0.381 : 0.443;
 
-    const midDoorCanvas = makeCanvas(512, 512);
-    const midDoorTex = createCanvasTexture(midDoorCanvas);
-    const midDoorFace = new THREE.Mesh(
-      assets.midDoorCutoutGeom,
-      new THREE.MeshLambertMaterial({ map: midDoorTex })
-    );
-    if (Math.abs(doorW - 0.886) > 0.001) {
-      midDoorFace.scale.x = doorW / 0.886;
-    }
-    doorPivot.add(midDoorFace);
+    const midAtlasIdx = Math.floor(cabIndex / 16);
+    const midSlotIdx = cabIndex % 16;
+    const midDoorAtlas = sceneApp.midDoorAtlases[midAtlasIdx];
+    const midCol = midSlotIdx % midDoorAtlas.cols;
+    const midRow = Math.floor(midSlotIdx / midDoorAtlas.cols);
+    const midSlotX = midCol * midDoorAtlas.cellW;
+    const midSlotY = midRow * midDoorAtlas.cellH;
+    const midPadU = 1.5 / midDoorAtlas.width;
+    const midPadV = 1.5 / midDoorAtlas.height;
+    const midU0 = midCol / midDoorAtlas.cols + midPadU;
+    const midU1 = (midCol + 1) / midDoorAtlas.cols - midPadU;
+    const midV0 = 1 - (midRow + 1) / midDoorAtlas.rows + midPadV;
+    const midV1 = 1 - midRow / midDoorAtlas.rows - midPadV;
 
+    // 4A. 写入闭门合批缓冲并保存 16 顶点闭门世界坐标拷贝 (O(1) 折叠/还原!)
+    const scaleXDoor = Math.abs(doorW - 0.886) > 0.001 ? doorW / 0.886 : 1;
+    const closedDoorLocalM4 = composeBoxMatrix(new THREE.Matrix4(), -seamW / 2, lowH, d / 2 + 0.004, scaleXDoor, 1, 1);
+    const closedDoorWorldM4 = new THREE.Matrix4().multiplyMatrices(rootWorldM4, closedDoorLocalM4);
+    const midDoorVertOffset = appendGeometryTransformed(
+      midDoorAtlas.builder,
+      assets.midDoorCutoutGeom,
+      closedDoorWorldM4,
+      function (u, v) {
+        return [midU0 + u * (midU1 - midU0), midV0 + v * (midV1 - midV0)];
+      }
+    );
+    const midDoorClosedPos = new Float32Array(
+      midDoorAtlas.builder.pos.slice(midDoorVertOffset * 3, midDoorVertOffset * 3 + 48)
+    );
+
+    // 4B. 创建挂在 doorPivot 上的动态门网格 (共享同一图集材质与同格 UV，关门态默认 visible = false 零 DC!)
+    const dynDoorGeom = assets.midDoorCutoutGeom.clone();
+    const dUv = dynDoorGeom.getAttribute("uv");
+    for (let ui = 0; ui < dUv.count; ui++) {
+      dUv.setXY(ui, midU0 + dUv.getX(ui) * (midU1 - midU0), midV0 + dUv.getY(ui) * (midV1 - midV0));
+    }
+    dUv.needsUpdate = true;
+    const dynMidDoorMesh = new THREE.Mesh(dynDoorGeom, midDoorAtlas.mat);
+    if (scaleXDoor !== 1) {
+      dynMidDoorMesh.scale.x = scaleXDoor;
+    }
+    const doorBackMesh = new THREE.Mesh(assets.midDoorBackGeom, assets.darkInteriorMat);
+    dynMidDoorMesh.add(doorBackMesh);
+    dynMidDoorMesh.visible = false;
+    doorPivot.add(dynMidDoorMesh);
+
+    const hasLotoSlot = initialVis.lotoPadlocked || placement.cabId === "G20" || placement.cabId === "BH06";
     const dynDoor = {
       pivotX: -seamW / 2,
       pivotY: lowH,
@@ -3747,70 +4387,38 @@
       sideStileW: sideStileW,
       winW: winW,
       crankDoorX: crankDoorX,
-      backIdx: [
-        dynInst.alloc("dyn_door_dark", assets.unitBoxGeom, assets.darkInteriorMat, false),
-        dynInst.alloc("dyn_door_dark", assets.unitBoxGeom, assets.darkInteriorMat, false),
-        dynInst.alloc("dyn_door_dark", assets.unitBoxGeom, assets.darkInteriorMat, false),
-        dynInst.alloc("dyn_door_dark", assets.unitBoxGeom, assets.darkInteriorMat, false)
-      ],
       gasketIdx: [
-        dynInst.alloc("dyn_door_rubber", assets.unitBoxGeom, assets.epdmRubberMat, false),
-        dynInst.alloc("dyn_door_rubber", assets.unitBoxGeom, assets.epdmRubberMat, false),
-        dynInst.alloc("dyn_door_rubber", assets.unitBoxGeom, assets.epdmRubberMat, false),
-        dynInst.alloc("dyn_door_rubber", assets.unitBoxGeom, assets.epdmRubberMat, false)
+        allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1b1e21),
+        allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1b1e21),
+        allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1b1e21),
+        allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1b1e21)
       ],
       glassIdx: dynInst.alloc("dyn_door_glass", assets.unitPlaneGeom, assets.glassMat, false),
-      plungerCollarIdx: initialVis.hasBreaker
-        ? dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false)
-        : null,
-      plungerBtnIdx: initialVis.hasBreaker
-        ? dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false)
-        : null,
-      crankSocketIdx: dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false),
-      crankHoleIdx: dynInst.alloc("dyn_door_cyl_black", assets.unitCylZGeom, assets.blackPlasticMat, false),
-      shutterFlapIdx: dynInst.alloc("dyn_door_box_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
-      shutterTabIdx: dynInst.alloc("dyn_door_box_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
-      studIdx: [
-        dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false),
-        dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false)
-      ],
-      camLockIdx: dynInst.alloc("dyn_door_cyl_chrome", assets.unitCylZGeom, assets.chromeMat, false),
-      camSlotIdx: dynInst.alloc("dyn_door_box_black", assets.unitBoxGeom, assets.blackPlasticMat, false),
-      brassLockIdx: initialVis.hasTwoOfOneLock
-        ? dynInst.alloc("dyn_door_cyl_brass", assets.unitCylZGeom, assets.brassMat, false)
-        : null
+      plungerCollarIdx: initialVis.hasBreaker ? allocDynCylZ(0xd2d7dc) : null,
+      plungerBtnIdx: initialVis.hasBreaker ? allocDynCylZ(0xd2d7dc) : null,
+      crankSocketIdx: allocDynCylZ(0xd2d7dc),
+      crankHoleIdx: allocDynCylZ(0x1e2227),
+      shutterFlapIdx: allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1e2227),
+      shutterTabIdx: allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1e2227),
+      studIdx: [allocDynCylZ(0xd2d7dc), allocDynCylZ(0xd2d7dc)],
+      camLockIdx: allocDynCylZ(0xd2d7dc),
+      camSlotIdx: allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1e2227),
+      brassLockIdx: initialVis.hasTwoOfOneLock ? allocDynCylZ(0xd4b66a) : null,
+      lotoRedIdx: hasLotoSlot ? allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0xdc2626) : null,
+      lotoBlueIdx: hasLotoSlot ? allocDynBox("dyn_box_matte", assets.dynBoxMatteMat, 0x1d4ed8) : null
     };
 
-    // 4D. G04 / G12 专属 3D 金色 2选1 钥匙 (仅 2 面柜拥有，且同一时刻仅 1 把可见)
+    // 4D. G04 / G12 专属 3D 金色 2选1 钥匙 (单几何体 1 DC，同一时刻仅 1 把可见)
     let keyMeshGroup = null;
     if (initialVis.hasTwoOfOneLock) {
-      keyMeshGroup = new THREE.Group();
+      keyMeshGroup = new THREE.Mesh(assets.mergedKeyGeom, assets.goldKeyMat);
       keyMeshGroup.position.set(0.656, 0.13, 0.048);
-      const keyShaft = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.01, 0.042), assets.goldKeyMat);
-      keyMeshGroup.add(keyShaft);
-      const keyBow = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.007, 8, 16), assets.goldKeyMat);
-      keyBow.position.z = 0.036;
-      keyMeshGroup.add(keyBow);
       doorPivot.add(keyMeshGroup);
-    }
-
-    // 4E. G20 / BH06 专属 3D 红/蓝 LOTO 挂锁 (仅退运闭锁柜创建，零额外开销)
-    let lotoGroup = null;
-    if (initialVis.lotoPadlocked || placement.cabId === "G20" || placement.cabId === "BH06") {
-      lotoGroup = new THREE.Group();
-      const redLock = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.07, 0.028), assets.lotoRedMat);
-      redLock.position.set(crankDoorX + 0.02, 0.12, 0.044);
-      lotoGroup.add(redLock);
-      const blueLock = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.062, 0.026), assets.lotoBlueMat);
-      blueLock.position.set(0.826, 0.355, 0.042);
-      lotoGroup.add(blueLock);
-      lotoGroup.visible = Boolean(initialVis.lotoPadlocked);
-      doorPivot.add(lotoGroup);
     }
 
     root.add(doorPivot);
 
-    // 5. 下部 ESW-1208 接地刀轴座(静态合批)与拨杆(动态染色合批)
+    // 5. 下部 ESW-1208 接地刀轴座(静态合批)与拨杆(合并至 dyn_box_metal 动态染色)
     let dynEarthLever = null;
     if (initialVis.hasEarth) {
       addCabStatic("static_cyl_z", assets.unitCylZGeom, assets.instMetalStdMat, 0.2658, 0.252, frontFaceZ + 0.007, 0.023, 0.023, 0.014, 0x47505a);
@@ -3818,7 +4426,7 @@
         x: 0.2658,
         y: 0.252,
         z: frontFaceZ + 0.018,
-        idx: dynInst.alloc("dyn_earth_lever", assets.unitBoxGeom, assets.earthLeverInstMat, true)
+        idx: allocDynBox("dyn_box_metal", assets.dynBoxMetalMat, 0x1e242b)
       };
     }
 
@@ -3963,20 +4571,28 @@
       proxyDoorPivot: proxyDoorPivot,
       proxyTruckGroup: proxyTruckGroup,
       alarmResetProxy: alarmResetProxy,
-      frontCanvas: frontCanvas,
-      frontTex: frontTex,
-      midDoorCanvas: midDoorCanvas,
-      midDoorTex: midDoorTex,
-      hvxCanvas: hvxCanvas,
-      hvxTex: hvxTex,
-      hvxFace: hvxFace,
-      hvxFaceMat: hvxFaceMat,
+      frontAtlas: frontAtlas,
+      frontSlotX: frontSlotX,
+      frontSlotY: frontSlotY,
+      midDoorAtlas: midDoorAtlas,
+      midDoorSlotX: midSlotX,
+      midDoorSlotY: midSlotY,
+      midDoorVertOffset: midDoorVertOffset,
+      midDoorClosedPos: midDoorClosedPos,
+      dynMidDoorMesh: dynMidDoorMesh,
+      midDoorDynamicActive: false,
+      hvxSlotX: hvxSlotX,
+      hvxSlotY: hvxSlotY,
+      hvxVertOffset: hvxVertOffset,
+      hvxHalfW: hvxHalfW,
+      hvxCenterY: hvxCenterY,
+      hvxVisible: true,
       doorPivot: doorPivot,
       truckGroup: truckGroup,
       truckWorkZ: truckWorkZ,
       truckTestZ: truckTestZ,
       keyMeshGroup: keyMeshGroup,
-      lotoGroup: lotoGroup,
+      lotoPadlocked: Boolean(initialVis.lotoPadlocked),
       groundWireGroup: groundWireGroup,
       mvLightOn: Boolean(initialVis.mvLightOn),
       alarmActive: Boolean(initialVis.alarmActive),
@@ -4158,30 +4774,43 @@
         });
       }
 
-      // 柜内照明灯条与母线带电条
-      dyn.setColorHex("dyn_bar", rec.dyn.mvLampBarIdx, rec.mvLightOn ? 0xfff3c4 : 0x333c48);
-      dyn.setColorHex("dyn_bar", rec.dyn.busGlowBarIdx, vis.busLive ? 0xdc2626 : 0x334155);
+      // 柜内照明灯条与母线带电条 (dyn_box_basic) + 接地刀拨杆 (dyn_box_metal)
+      dyn.setColorHex("dyn_box_basic", rec.dyn.mvLampBarIdx, rec.mvLightOn ? 0xfff3c4 : 0x333c48);
+      dyn.setColorHex("dyn_box_basic", rec.dyn.busGlowBarIdx, vis.busLive ? 0xdc2626 : 0x334155);
 
       if (rec.dyn.earthLever) {
-        dyn.setColorHex("dyn_earth_lever", rec.dyn.earthLever.idx, vis.earth === "closed" ? 0xf59e0b : 0x1e242b);
+        dyn.setColorHex("dyn_box_metal", rec.dyn.earthLever.idx, vis.earth === "closed" ? 0xf59e0b : 0x1e242b);
       }
     }
 
-    if (rec.hvxFaceMat) {
-      rec.hvxFaceMat.emissive.setHex(rec.mvLightOn ? 0xfff1cc : 0x000000);
-      rec.hvxFaceMat.emissiveIntensity = rec.mvLightOn ? 0.22 : 0;
+    const prevLoto = rec.lotoPadlocked;
+    rec.lotoPadlocked = Boolean(vis.lotoPadlocked);
+    if (!immediate && prevLoto !== rec.lotoPadlocked) {
+      updateDoorInstances(rec);
     }
 
-    if (rec.hvxFace && sceneApp.initialized) {
-      const doorOpenNow = rec.targetDoorAngle > 0.05 || rec.currentDoorAngle > 0.05;
-      if (doorOpenNow && !rec.hvxFace.visible) {
+    // 开门/摆动切换至动态门网格，关门静止还原闭门合批 (常态仅 2 DC!)
+    const wantDynamicDoor = Math.abs(rec.targetDoorAngle) > 0.002 || Math.abs(rec.currentDoorAngle) > 0.002;
+    if (wantDynamicDoor) {
+      setCabinetMidDoorDynamicMode(rec, true);
+    } else if (immediate) {
+      setCabinetMidDoorDynamicMode(rec, false);
+    }
+
+    if (sceneApp.initialized) {
+      const doorOpenNow = Math.abs(rec.targetDoorAngle) > 0.05 || Math.abs(rec.currentDoorAngle) > 0.05;
+      if (doorOpenNow && !rec.hvxVisible) {
         updateHvxFaceCulling(true);
-      } else if (!doorOpenNow && rec.hvxFace.visible) {
+      } else if (!doorOpenNow && rec.hvxVisible) {
         const dx = rec.placement.position.x - sceneApp.playerPos.x;
         const dz = rec.placement.position.z - sceneApp.playerPos.z;
         if (dx * dx + dz * dz > HVX_CULL_DIST_SQ) {
           updateHvxFaceCulling(true);
+        } else {
+          updateCabinetHvxQuad(rec);
         }
+      } else if (rec.hvxVisible) {
+        updateCabinetHvxQuad(rec);
       }
     }
 
@@ -4189,15 +4818,11 @@
       rec.keyMeshGroup.visible = Boolean(vis.keyPresent);
     }
 
-    if (rec.lotoGroup) {
-      rec.lotoGroup.visible = Boolean(vis.lotoPadlocked);
-    }
-
     if (rec.groundWireGroup) {
       rec.groundWireGroup.visible = Boolean(vis.groundWire);
     }
 
-    // 3. 仅当状态签名发生变化时重绘该柜 CanvasTexture 并切换信号灯箱实例 (增量统计 textureRedraws!)
+    // 3. 仅当状态签名发生变化时重绘该柜在所属图集上的那一格并置脏标 (同帧每图集至多上传 1 次!)
     const sig = makeVisualSignature(vis);
     if (sig === rec.lastSignature) return;
     const isInitialPaint = rec.lastSignature === "";
@@ -4206,19 +4831,18 @@
       sceneApp.perf.textureRedraws += 1;
     }
 
-    // 切换 6 个共享信号灯箱动态实例池 (仅显示当前状态对应的 1 个实例)
+    // 切换全站合批信号灯箱动态 UV (1 DC / 1 Tex!)
     const sem = vis.semaphores || {
       truck: vis.truck === "work" ? "red" : "green",
       breaker: vis.hasBreaker ? (vis.breaker === "closed" ? "red_vertical" : "green_horizontal") : null,
       earth: vis.hasEarth ? (vis.earth === "closed" ? "red_vertical" : "green_horizontal") : null
     };
     function applySemState(sRec, isRed) {
-      if (!sRec || !dyn) return;
+      if (!sRec) return;
       const st = isRed ? "R" : "G";
       if (!immediate && sRec.lastState === st) return;
       sRec.lastState = st;
-      dyn.setMatrix(sRec.poolRed, sRec.redIdx, isRed ? sRec.worldM4 : sc.zeroM4);
-      dyn.setMatrix(sRec.poolGreen, sRec.greenIdx, isRed ? sc.zeroM4 : sRec.worldM4);
+      setSemaphoreSlotUv(sRec, isRed ? sRec.redKey : sRec.greenKey);
     }
     applySemState(rec.dyn.semaphores.truck, sem.truck === "red");
     if (rec.dyn.semaphores.breaker && sem.breaker) {
@@ -4228,14 +4852,42 @@
       applySemState(rec.dyn.semaphores.earth, sem.earth === "red_vertical");
     }
 
-    paintCabinetFrontCanvas(rec.frontCanvas, vis, rec.layout);
-    rec.frontTex.needsUpdate = true;
+    if (rec.frontAtlas) {
+      paintCabinetFrontToSlot(
+        rec.frontAtlas.ctx,
+        rec.frontSlotX,
+        rec.frontSlotY,
+        rec.frontAtlas.cellW,
+        rec.frontAtlas.cellH,
+        vis,
+        rec.layout
+      );
+      rec.frontAtlas.dirty = true;
+    }
 
-    paintPixMiddleDoorCanvas(rec.midDoorCanvas, vis);
-    rec.midDoorTex.needsUpdate = true;
+    if (rec.midDoorAtlas) {
+      paintPixMiddleDoorToSlot(
+        rec.midDoorAtlas.ctx,
+        rec.midDoorSlotX,
+        rec.midDoorSlotY,
+        rec.midDoorAtlas.cellW,
+        rec.midDoorAtlas.cellH,
+        vis
+      );
+      rec.midDoorAtlas.dirty = true;
+    }
 
-    paintHvxFasciaCanvas(rec.hvxCanvas, vis);
-    rec.hvxTex.needsUpdate = true;
+    if (sceneApp.hvxAtlas) {
+      paintHvxFasciaToSlot(
+        sceneApp.hvxAtlas.ctx,
+        rec.hvxSlotX,
+        rec.hvxSlotY,
+        sceneApp.hvxAtlas.cellW,
+        sceneApp.hvxAtlas.cellH,
+        vis
+      );
+      sceneApp.hvxAtlas.dirty = true;
+    }
   }
 
   // ==================== 引导目标信标与选中/悬停指示框 ====================
@@ -4407,7 +5059,12 @@
       renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === "function"
         ? renderer.capabilities.getMaxAnisotropy()
         : 1;
-    sceneApp.maxAnisotropy = Math.max(1, Math.min(4, hwMaxAniso || 1));
+    sceneApp.hwMaxAnisotropy = Math.max(1, hwMaxAniso || 1);
+    const targetAnisoCap = sceneApp.perfMode === "turbo" ? 2 : 4;
+    sceneApp.maxAnisotropy = Math.max(1, Math.min(targetAnisoCap, sceneApp.hwMaxAnisotropy));
+    sceneApp.allTextures = [];
+    sceneApp.atlasCount = 0;
+    sceneApp.staticFrozenCount = 0;
 
     const rect = dom.canvasHost.getBoundingClientRect();
     sceneApp.hostRect.left = rect.left;
@@ -4470,11 +5127,12 @@
     buildHallArchitecture(scene, sceneApp.roomConfig, batcher);
     buildRoomProps(scene, sceneApp.roomConfig, batcher);
     createMarkers(scene);
+    initCabinetAtlases();
 
-    // 创建全部 28 面 10kV / VSI 可交互开关柜
+    // 创建全部 28 面 10kV / VSI 可交互开关柜 (前门/中门/HVX/信号灯全入共享图集!)
     const snap = sceneApp.snapshot || (window.ALAppBridge ? window.ALAppBridge.getSnapshot() : null);
     const initAlarmPoints = snap && snap.alarm && snap.alarm.points ? snap.alarm.points : {};
-    sceneApp.placements.forEach(function (p) {
+    sceneApp.placements.forEach(function (p, cabIndex) {
       const vis = snap
         ? RL.getCabinetVisualState(p.cabId, snap.state, snap.derived, {
             selectedCabId: snap.selectedCabId,
@@ -4493,17 +5151,26 @@
             telemetry: { voltageKv: "0.0", unitV: "kV", currentA: "0", freqHz: "0.0", powerKw: "0", statusLine: "", tone: "dead" },
             stateBadgeText: ""
           };
-      sceneApp.cabinetRecords[p.cabId] = createInteractiveCabinet(p, vis, batcher, dynInst);
+      sceneApp.cabinetRecords[p.cabId] = createInteractiveCabinet(p, vis, batcher, dynInst, cabIndex);
     });
     sceneApp.cabinetIdList = Object.keys(sceneApp.cabinetRecords);
 
-    // 提交全部 InstancedMesh 至场景并一次性构建离屏射线世界矩阵
+    // 提交全部静态 InstancedMesh、动态池与 28 柜图集合批网格，冻结静态场景图矩阵
     batcher.flush(scene);
     dynInst.flush(scene);
+    finalizeCabinetAtlases(scene);
     sceneApp.proxyRoot.updateMatrixWorld(true);
     updatePooledMvPointLight();
     updateHvxFaceCulling(true);
+    for (let ci = 0; ci < sceneApp.cabinetIdList.length; ci++) {
+      const crec = sceneApp.cabinetRecords[sceneApp.cabinetIdList[ci]];
+      if (crec) {
+        setCabinetMidDoorDynamicMode(crec, Math.abs(crec.currentDoorAngle) > 0.002);
+      }
+    }
+    flushDirtyAtlases();
     auditSceneMaterials(scene);
+    freezeStaticSceneObjects(scene);
 
     // 自适应容器缩放与滚动缓存监听 (彻底消除鼠标移动时的同步回流)
     if (typeof ResizeObserver !== "undefined") {
@@ -4548,6 +5215,49 @@
     return counts;
   }
 
+  function freezeStaticSceneObjects(scene) {
+    if (!scene || typeof scene.traverse !== "function") return 0;
+    const dynSet = new Set();
+    function markDynamicSubtree(obj) {
+      if (!obj) return;
+      dynSet.add(obj);
+      if (obj.children && obj.children.length > 0) {
+        for (let i = 0; i < obj.children.length; i++) {
+          markDynamicSubtree(obj.children[i]);
+        }
+      }
+    }
+
+    markDynamicSubtree(sceneApp.camera);
+    markDynamicSubtree(sceneApp.pooledMvPointLight);
+    if (sceneApp.targetBeacon) markDynamicSubtree(sceneApp.targetBeacon.group);
+    markDynamicSubtree(sceneApp.selectionRing);
+    markDynamicSubtree(sceneApp.hoverRing);
+    if (sceneApp.walkDestMarker) markDynamicSubtree(sceneApp.walkDestMarker.group);
+    markDynamicSubtree(sceneApp.floorHoverMarker);
+    markDynamicSubtree(sceneApp.hoverOutlineMesh);
+
+    const ids = sceneApp.cabinetIdList;
+    for (let i = 0; i < ids.length; i++) {
+      const rec = sceneApp.cabinetRecords[ids[i]];
+      if (!rec) continue;
+      markDynamicSubtree(rec.doorPivot);
+      markDynamicSubtree(rec.truckGroup);
+      markDynamicSubtree(rec.groundWireGroup);
+    }
+
+    scene.updateMatrixWorld(true);
+    let frozen = 0;
+    scene.traverse(function (obj) {
+      if (!obj || obj === scene || dynSet.has(obj)) return;
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+      frozen += 1;
+    });
+    sceneApp.staticFrozenCount = frozen;
+    return frozen;
+  }
+
   function updateHvxFaceCulling(force) {
     const px = sceneApp.playerPos.x;
     const pz = sceneApp.playerPos.z;
@@ -4565,15 +5275,122 @@
     let visCount = 0;
     for (let i = 0; i < ids.length; i++) {
       const rec = sceneApp.cabinetRecords[ids[i]];
-      if (!rec || !rec.hvxFace) continue;
-      const doorOpen = rec.targetDoorAngle > 0.05 || rec.currentDoorAngle > 0.05;
+      if (!rec || rec.hvxVertOffset === undefined) continue;
+      const doorOpen = Math.abs(rec.targetDoorAngle) > 0.05 || Math.abs(rec.currentDoorAngle) > 0.05;
       const dx = rec.placement.position.x - px;
       const dz = rec.placement.position.z - pz;
       const show = doorOpen || dx * dx + dz * dz <= HVX_CULL_DIST_SQ;
-      rec.hvxFace.visible = show;
+      const changed = rec.hvxVisible !== show;
+      rec.hvxVisible = show;
+      if (force || changed) {
+        updateCabinetHvxQuad(rec);
+      }
       if (show) visCount += 1;
     }
     sceneApp.visibleHvxCount = visCount;
+  }
+
+  function applyRendererQuality() {
+    const targetAniso = Math.max(
+      1,
+      Math.min(sceneApp.perfMode === "turbo" ? 2 : 4, sceneApp.hwMaxAnisotropy || 4)
+    );
+    if (sceneApp.maxAnisotropy !== targetAniso) {
+      sceneApp.maxAnisotropy = targetAniso;
+      for (let i = 0; i < sceneApp.allTextures.length; i++) {
+        const t = sceneApp.allTextures[i];
+        if (t) {
+          t.anisotropy = targetAniso;
+          t.needsUpdate = true;
+        }
+      }
+    }
+    if (sceneApp.renderer) {
+      const w = Math.max(240, Math.floor(sceneApp.hostRect.width || 960));
+      const h = Math.max(240, Math.floor(sceneApp.hostRect.height || 610));
+      sceneApp.renderer.setPixelRatio(computeAdaptiveDpr(w, h));
+    }
+  }
+
+  function setPerfMode(mode, skipPersist) {
+    const normalized = mode === "turbo" || mode === "high" ? mode : "auto";
+    sceneApp.perfMode = normalized;
+    sceneApp.drsLowStreak = 0;
+    sceneApp.drsHighStreak = 0;
+    sceneApp.drsScale = normalized === "turbo" ? 0.78 : 1.0;
+
+    const dom = getDom();
+    if (dom.perfModeSelect && dom.perfModeSelect.value !== normalized) {
+      dom.perfModeSelect.value = normalized;
+    }
+    if (!skipPersist) {
+      try {
+        window.localStorage.setItem(PERF_MODE_STORAGE_KEY, normalized);
+      } catch (err) {
+        // ignore storage restrictions
+      }
+    }
+    applyRendererQuality();
+    return normalized;
+  }
+
+  function loadPerfMode() {
+    let saved = null;
+    try {
+      saved = window.localStorage.getItem(PERF_MODE_STORAGE_KEY);
+    } catch (err) {
+      saved = null;
+    }
+    setPerfMode(saved || "auto", true);
+  }
+
+  function updateAutoDrs(nowMs) {
+    if (sceneApp.perfMode !== "auto" || !sceneApp.renderer) return;
+    if (sceneApp.lastDrsCheckMs === 0) {
+      sceneApp.lastDrsCheckMs = nowMs;
+      return;
+    }
+    if (nowMs - sceneApp.lastDrsCheckMs < DRS_CHECK_INTERVAL_MS) return;
+    sceneApp.lastDrsCheckMs = nowMs;
+
+    const rc = sceneApp.perf.rafSampleCount;
+    if (rc < 10) return;
+    let sum = 0;
+    for (let i = 0; i < rc; i++) {
+      sum += sceneApp.perf.rafSamples[i];
+    }
+    const avgMs = sum / rc;
+    if (avgMs <= 0) return;
+    const fps = 1000 / avgMs;
+
+    let stepIdx = 0;
+    for (let i = 0; i < DRS_STEPS.length; i++) {
+      if (Math.abs(DRS_STEPS[i] - sceneApp.drsScale) < 0.02) {
+        stepIdx = i;
+        break;
+      }
+    }
+
+    if (fps < 52) {
+      sceneApp.drsLowStreak += 1;
+      sceneApp.drsHighStreak = 0;
+      if (sceneApp.drsLowStreak >= 2 && stepIdx < DRS_STEPS.length - 1) {
+        sceneApp.drsLowStreak = 0;
+        sceneApp.drsScale = DRS_STEPS[stepIdx + 1];
+        applyRendererQuality();
+      }
+    } else if (fps > 58) {
+      sceneApp.drsHighStreak += 1;
+      sceneApp.drsLowStreak = 0;
+      if (sceneApp.drsHighStreak >= 2 && stepIdx > 0) {
+        sceneApp.drsHighStreak = 0;
+        sceneApp.drsScale = DRS_STEPS[stepIdx - 1];
+        applyRendererQuality();
+      }
+    } else {
+      sceneApp.drsLowStreak = 0;
+      sceneApp.drsHighStreak = 0;
+    }
   }
 
   function setMouseSensitivity(val, skipPersist) {
@@ -4634,12 +5451,30 @@
   function computeAdaptiveDpr(w, h) {
     const nativeDpr = window.devicePixelRatio || 1;
     const isCoarseMobile = isTouchOnlyMobileDevice() || window.innerWidth <= 900;
-    const baseCap = isCoarseMobile ? 1.25 : 1.5;
-    const maxPixels = 2200000;
     const area = Math.max(1, w * h);
+
+    if (sceneApp.perfMode === "turbo") {
+      const maxPixels = 950000;
+      const areaCap = Math.sqrt(maxPixels / area);
+      const eff = Math.min(nativeDpr, 0.78, areaCap);
+      return Number(Math.max(0.55, eff).toFixed(2));
+    }
+
+    if (sceneApp.perfMode === "high") {
+      const baseCap = isCoarseMobile ? 1.25 : 1.5;
+      const maxPixels = 2200000;
+      const areaCap = Math.sqrt(maxPixels / area);
+      const eff = Math.min(nativeDpr, baseCap, Math.max(1.0, areaCap));
+      return Number(Math.max(1.0, eff).toFixed(2));
+    }
+
+    // auto (默认流畅档): 起步 1.25 封顶 + <= 1.65M 像素 + 实时 DRS 动态倍率
+    const baseCap = isCoarseMobile ? 1.15 : 1.25;
+    const maxPixels = 1650000;
     const areaCap = Math.sqrt(maxPixels / area);
-    const eff = Math.min(nativeDpr, baseCap, Math.max(1.0, areaCap));
-    return Number(Math.max(1.0, eff).toFixed(2));
+    const baseDpr = Math.min(nativeDpr, baseCap, Math.max(0.75, areaCap));
+    const eff = baseDpr * (sceneApp.drsScale || 1.0);
+    return Number(Math.max(0.65, eff).toFixed(2));
   }
 
   function refreshHostRect() {
@@ -4765,7 +5600,7 @@
 
       updatePooledMvPointLight();
 
-      // 更新 1# / 2# 施耐德 ATV 1200C-S 变频器实时频率 HMI
+      // 更新 1# / 2# 施耐德 ATV 1200C-S 变频器共享动态 HMI 图集
       sceneApp.vfdHmiUpdaters.forEach(function (u) {
         const ramp = snapshot.state.vsiRamp[u.unit];
         const sig = [
@@ -4774,19 +5609,24 @@
         ].join("|");
         if (sig !== u.lastSig) {
           u.lastSig = sig;
-          paintVfdHmiCanvas(u.canvas, u.unit, snapshot.derived, snapshot.state);
+          paintVfdHmiCanvas(u.tempCanvas, u.unit, snapshot.derived, snapshot.state);
+          u.atlasCanvas.getContext("2d").drawImage(u.tempCanvas, u.slot * 320, 0);
           u.texture.needsUpdate = true;
         }
       });
 
-      // 更新母线桥带电色条
-      if (sceneApp.busBridgeIndicators.G10) {
-        sceneApp.busBridgeIndicators.G10.material.color.setHex(
+      // 更新母线桥带电色条 (已并入 dyn_box_basic 动态染色池)
+      if (sceneApp.dynInst && sceneApp.busBridgeIndicators.G10 !== undefined) {
+        sceneApp.dynInst.setColorHex(
+          "dyn_box_basic",
+          sceneApp.busBridgeIndicators.G10,
           snapshot.derived.tie12Conducting ? 0xdc2626 : 0x334155
         );
       }
-      if (sceneApp.busBridgeIndicators.G16) {
-        sceneApp.busBridgeIndicators.G16.material.color.setHex(
+      if (sceneApp.dynInst && sceneApp.busBridgeIndicators.G16 !== undefined) {
+        sceneApp.dynInst.setColorHex(
+          "dyn_box_basic",
+          sceneApp.busBridgeIndicators.G16,
           snapshot.derived.tie23Conducting ? 0xdc2626 : 0x334155
         );
       }
@@ -6170,7 +7010,8 @@
     }
 
     const ts = typeof nowMs === "number" ? nowMs : performance.now();
-    if (!force && ts - sceneApp.perf.lastRaycastMs < RAYCAST_THROTTLE_MS) {
+    const rayThrottleMs = sceneApp.perfMode === "turbo" ? 85 : RAYCAST_THROTTLE_MS;
+    if (!force && ts - sceneApp.perf.lastRaycastMs < rayThrottleMs) {
       return;
     }
 
@@ -6952,10 +7793,17 @@
       let truckDirty = false;
 
       if (Math.abs(rec.currentDoorAngle - rec.targetDoorAngle) > 0.002) {
+        setCabinetMidDoorDynamicMode(rec, true);
         rec.currentDoorAngle += (rec.targetDoorAngle - rec.currentDoorAngle) * animRate;
         rec.doorPivot.rotation.y = rec.currentDoorAngle;
         rec.proxyDoorPivot.rotation.y = rec.currentDoorAngle;
         doorDirty = true;
+      } else if (rec.midDoorDynamicActive && Math.abs(rec.targetDoorAngle) <= 0.002) {
+        rec.currentDoorAngle = 0;
+        rec.doorPivot.rotation.y = 0;
+        rec.proxyDoorPivot.rotation.y = 0;
+        doorDirty = true;
+        setCabinetMidDoorDynamicMode(rec, false);
       }
 
       const truckDelta = Math.abs(rec.currentTruckRatio - rec.targetTruckRatio);
@@ -7105,8 +7953,10 @@
       }
     }
 
-    // 6. 节流射线检测与高亮框同步 (<= 20 Hz + 仅近距离柜体 + 零分配脏检)
+    // 6. 节流射线检测、合批上传脏图集与渲染提交 (同帧每图集至多上传 1 次!)
     updateAimFeedback(nowMs, anyProxyDirty);
+    flushDirtyAtlases();
+    updateAutoDrs(nowMs);
 
     sceneApp.renderer.render(sceneApp.scene, sceneApp.camera);
     const frameMs = performance.now() - frameStartMs;
@@ -7781,6 +8631,16 @@
       });
     }
 
+    // 3D 渲染性能档位持久化下拉调节 (auto / turbo / high)
+    if (dom.perfModeSelect) {
+      dom.perfModeSelect.value = sceneApp.perfMode;
+      dom.perfModeSelect.addEventListener("change", function () {
+        setPerfMode(dom.perfModeSelect.value);
+        dom.perfModeSelect.blur();
+        focusCanvasHost();
+      });
+    }
+
     // 移动端左下角 360° 虚拟摇杆 (独立多指跟踪，与右侧视角拖拽完全隔离)
     if (dom.joystickZone && dom.joystickBase && dom.joystickKnob) {
       const zone = dom.joystickZone;
@@ -8072,6 +8932,7 @@
   function bootstrap() {
     if (!window.ALAppBridge || !window.ALRoomLogic) return;
     loadMouseSensitivity();
+    loadPerfMode();
     bindGlobalUiEvents();
 
     window.ALAppBridge.onSync(function (snapshot) {
@@ -8142,6 +9003,12 @@
     getMouseSensitivity: function () {
       return sceneApp.mouseSensScale;
     },
+    setPerfMode: function (mode) {
+      return setPerfMode(mode);
+    },
+    getPerfMode: function () {
+      return sceneApp.perfMode;
+    },
     getPerfStats: function () {
       const info = sceneApp.renderer ? sceneApp.renderer.info : null;
       const canvas = sceneApp.renderer ? sceneApp.renderer.domElement : null;
@@ -8195,6 +9062,10 @@
         lambertMaterialCount: sceneApp.materialAudit.lambert,
         phongMaterialCount: sceneApp.materialAudit.phong,
         anisotropy: sceneApp.maxAnisotropy,
+        perfMode: sceneApp.perfMode,
+        drsScale: Number((sceneApp.drsScale || 1).toFixed(2)),
+        atlasCount: sceneApp.atlasCount,
+        staticFrozenCount: sceneApp.staticFrozenCount,
         mouseSensitivity: sceneApp.mouseSensScale,
         mouseSensitivityPreset: sceneApp.mouseSensPreset,
         visibleHvxCount: sceneApp.visibleHvxCount,
